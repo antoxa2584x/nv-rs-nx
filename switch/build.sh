@@ -34,7 +34,8 @@ elf=$CARGO_TARGET_DIR/aarch64-nintendo-switch-newlib/$dir/nv-viewer.elf
 out=$CARGO_TARGET_DIR/switch
 mkdir -p -- "$out"
 version=$(git -C "$root" describe --always --dirty 2>/dev/null || echo unknown)
-"$DEVKITPRO/tools/bin/nacptool" --create "nv-rs" "nv-rs" "$version" "$out/nv-rs.nacp"
+# The homebrew menu's entry: the game's name, nv-rs as its author, and the build.
+"$DEVKITPRO/tools/bin/nacptool" --create "Fallout: New Vegas" "nv-rs" "$version" "$out/nv-rs.nacp"
 icon=()
 [ -f "$here/icon.jpg" ] && icon=(--icon="$here/icon.jpg")
 "$DEVKITPRO/tools/bin/elf2nro" "$elf" "$out/nv-rs.nro" --nacp="$out/nv-rs.nacp" "${icon[@]}"
