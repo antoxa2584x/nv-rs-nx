@@ -1466,9 +1466,56 @@ pub fn setup_geometry_constants(e: &mut Engine, this: Ptr, block: Ptr) {
     });
 }
 
+/// The inverse model matrix's 16 words (`00c4c2d0` into the frame's matrix at `matrix`, read back as the set-ups
+/// read it): through the set-up cache when it is on and the geometry has no skin ([`super::setup_cache`]; with a
+/// skin the inverse is the camera's, not the transform's). Only the words are used after: the matrix in the
+/// frame is not read again, so a kept entry is not written there.
+fn model_inverse(e: &mut Engine, transform: u32, skin: u32, matrix: u32) -> [u32; 16] {
+    use super::setup_cache::{self as cache, Mode};
+    let work = |e: &mut Engine| {
+        typed_call!(
+            crate::dispatch::FAMILY,
+            0x00c4_c2d0,
+            crate::dispatch::math::inverse_4x4(e, Ptr::new(transform), skin, Ptr::new(matrix))
+        );
+        let mut words = [0u32; 16];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = capture::own_at::<u32>(e, matrix + 4 * idx(index));
+        }
+        words
+    };
+    let mode = cache::mode();
+    if mode == Mode::Off || skin != 0 || crate::draw::keep::building() {
+        return work(e);
+    }
+    let mut key = [0u32; 13];
+    for (i, word) in (0u32..).zip(key.iter_mut()) {
+        *word = e.global::<u32>(transform.wrapping_add(4 * i));
+    }
+    let found = cache::inverse(transform, &key);
+    if mode == Mode::On {
+        if let Some(words) = found {
+            return words;
+        }
+    }
+    let words = work(e);
+    if found.is_some_and(|kept| kept != words) {
+        cache::differed(false);
+    }
+    cache::keep_inverse(transform, key, words);
+    words
+}
+
 /// [`setup_geometry_constants`] with the transform and the bound (`transform`: the geometry's +0x68, `position`: its
 /// bound; or the packet's images of them).
 fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32, position: u32) {
+    // `NV_SETUP_TIME`: each part's time (a measuring aid; 0 and nothing done with it off).
+    use super::batch::setup_time as st;
+    let mut timed = st::start();
+    let mut part = |phase: usize| {
+        st::stop(phase, timed);
+        timed = st::start();
+    };
     let base = this.addr();
     let block = block.addr();
     let rendering = capture::own_at::<u32>(e, RENDERING_PASS);
@@ -1488,13 +1535,10 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
         typed_call!(FAMILY, 0x00b9_7e30, state::set_z_write_enable(e, 0u8, 1u32));
         typed_call!(FAMILY, 0x00b9_8380, state::set_color_write(e, 0u32, 1u32));
     }
+    part(st::C_OTHER);
     e.with_stack(0x40, |e, matrix| {
         let matrix_addr = matrix.addr();
-        typed_call!(
-            crate::dispatch::FAMILY,
-            0x00c4_c2d0,
-            crate::dispatch::math::inverse_4x4(e, Ptr::new(transform), skin, Ptr::new(matrix_addr))
-        );
+        let words = model_inverse(e, transform, skin, matrix_addr);
         if skin == 0 {
             typed_call!(
                 FAMILY,
@@ -1502,10 +1546,7 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
                 accumulator::set_world_view_constants(e, base, geometry, transform)
             );
         }
-        let mut words = [0u32; 16];
-        for (index, word) in words.iter_mut().enumerate() {
-            *word = capture::own_at::<u32>(e, matrix_addr + 4 * idx(index));
-        }
+        part(st::C_MATRIX);
         if pass_type == 0x250 || pass_type == 0x251 {
             e.call(
                 PASS_SETUP_SPECIAL,
@@ -1520,10 +1561,14 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
             let p = Ptr::new(property);
             let r = Ptr::new(rendering);
             lights(e, p, r, words, Ptr::new(transform), pass_type, skin);
+            part(st::C_LIGHTS);
             ambient_emittance(e, this, p, r, Ptr::new(geometry), fog_word);
+            part(st::C_AMBIENT);
             obj_to_cube(e, this, r, pass_type, skin, transform);
             shadow_proj(e, this, Ptr::new(block), skin, Ptr::new(transform));
+            part(st::C_CUBE_SHADOW);
             eye_pos(e, pass_type, Ptr::new(transform), words);
+            part(st::C_EYE);
             vertex_entry_12(e, this, skin);
             vertex_entry_15(e, this, p);
             vertex_entry_17(e, this, Ptr::new(geometry));
@@ -1544,8 +1589,10 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
             pixel_entry_19(e);
             simple_shadow_clip_planes(e, this, pass_type);
             pixel_entry_20(e, this, p);
+            part(st::C_ENTRIES);
         }
     });
+    part(st::C_OTHER);
     for (map_offset, program_offset) in [(0x30u32, 0x44u32), (0x34, 0x5c)] {
         let map = e.global::<u32>(base + map_offset); // own: main's object read in place (value packet B, piece 4)
         if map == 0 {
@@ -1593,10 +1640,12 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
             e.vcall(map, SLOT_SET_SHADER_CONSTANTS, &words);
         }
     }
+    part(st::C_MAPS);
     let other = e.global::<u32>(block + 0x10); // own: main's object read in place (value packet B, piece 4)
     if other != 0 && e.global::<u8>(other + 0x18) & 1 != 0 {
         // own: main's object read in place (value packet B, piece 4)
         let object = e.global::<u32>(base + 0x1c); // own: main's object read in place (value packet B, piece 4)
         e.vcall(object, 0x24, &args![other]);
     }
+    part(st::C_OTHER);
 }

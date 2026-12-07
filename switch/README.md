@@ -1,6 +1,7 @@
 # nv-rs on the Nintendo Switch (homebrew NRO)
 
-Experimental, and not yet playable. nv-rs builds as a Switch homebrew program (`nv-rs.nro`) with
+Experimental, and playable: about 25 to 40 frames a second indoors and 15 to 20 in the open on a
+console (0.1, 2026-12-07). nv-rs builds as a Switch homebrew program (`nv-rs.nro`) with
 devkitPro's devkitA64 and libnx, and Mesa's NVK linked in as its Vulkan driver, the way other
 Switch homebrew ports of PC games draw (nfsmw-nx). It is run from the homebrew menu with title
 takeover. Your own copy of the game is needed, as on every system ([LEGAL.md](../LEGAL.md)).
@@ -14,11 +15,11 @@ takeover. Your own copy of the game is needed, as on every system ([LEGAL.md](..
 | ✅ | The game's clock | the system tick (`crates/engine-core/src/engine.rs`) |
 | ✅ | The window | the screen, libnx's default window, 1280x720 (`crates/engine-platform/src/d3d9real/nx_window.rs`) |
 | ✅ | Drawing | wgpu's Vulkan on NVK through `VK_NN_vi_surface` (vendor/wgpu-hal): the loading screen and the main menu at 60 fps on a console. Render pipelines are made whole: NVK's pipeline libraries drew nothing there (`NV_WGPU_LIBRARIES=on` in env.txt tries them). `NVRS_SWITCH_SCREEN_TEST=1` shows a screen test before the game (`switch/nx_screen_test.c`, `crates/d3d9-wgpu/src/screen_test.rs`) |
-| 🟨 | Controllers | handheld, or player 1's Pro Controller or pair of Joy-Con, as the game's Xbox pad (`crates/engine-platform/src/xinput/horizon.rs`, `switch/nx_pad.c`), with HD rumble; not yet tried on a console |
+| ✅ | Controllers | handheld, or player 1's Pro Controller or pair of Joy-Con, as the game's Xbox pad (`crates/engine-platform/src/xinput/horizon.rs`, `switch/nx_pad.c`), with HD rumble; played on a console, the menus showing the pad's buttons |
 | 🟨 | Typing | the system's keyboard comes up where the game asks for text: the name at Doc Mitchell's, mods' text boxes, the console (`crates/host/src/switch_keyboard.rs`); not yet tried on a console |
 | 🟨 | Sound | the game's mixer into libnx's audout, 48 kHz stereo (`crates/ds-mix/src/sound_out.rs`, `switch/nx_audio.c`); not yet tried on a console |
 | ✅ | Clocks and the log for console tests | the docked rates in both modes by default, kept and given back (`nx_switch.c`); system, status every 10 s, crash and panic backtraces |
-| ⬜ | Memory and speed on a console | not measured |
+| 🟨 | Speed on a console | played from Goodsprings: the main thread's world draw is the limit ("Speed" below) |
 
 ## What you need
 
@@ -44,17 +45,56 @@ It writes `target/switch/nv-rs.nro`. A 256x256 JPEG at `switch/icon.jpg` becomes
 homebrew menu (none is distributed). The build needs as much memory as the other systems' (several
 GB a compiler: `CARGO_BUILD_JOBS` limits them).
 
-## Running
+## Installing and running
+
+You need a Switch running Atmosphère with the homebrew menu, and your own copy of Fallout: New
+Vegas for Windows whose `FalloutNV.exe` is version 1.4.0.525 (the Steam release's; `logs/game.log`
+names the version it found).
+
+1. Copy the game's folder from your PC (the one holding `Data` and `FalloutNV.exe`, with the DLCs'
+   files in `Data` if you have them) to the SD card as `switch/FalloutNV`, so that
+   `sdmc:/switch/FalloutNV/FalloutNV.exe` exists (about 10 GB with the DLCs).
+2. Copy `nv-rs.nro` to `sdmc:/switch/nv-rs/nv-rs.nro`.
+3. Start a game holding **R** (title takeover) and pick **Fallout: New Vegas** in the homebrew
+   menu. As an applet (from the album) it gets about 400 MB, too little for the game.
 
 ```
 sdmc:/switch/nv-rs/nv-rs.nro
 sdmc:/switch/FalloutNV/           your installation: the folder holding Data and FalloutNV.exe 1.4.0.525
 ```
 
-Start it with **title takeover** (hold R while starting a game, then pick nv-rs in the homebrew
-menu): as an applet it gets about 400 MB, too little for the game. nv-rs writes only into
-`sdmc:/switch/nv-rs`: its log in `logs/game.log` (the one before in `game.old.log`), the saves and
-`FalloutPrefs.ini` in `game/Documents/My Games/FalloutNV`, reports in `reports`.
+The first start makes the shader cache (`machine/wgpu-cache`): the loading screens and the first
+minutes take longer, and a few hitches show while new shaders are first met; later starts read it.
+The main menu has no Quit on the Switch: close the game from the HOME menu (save first).
+
+nv-rs writes only into `sdmc:/switch/nv-rs`: its log in `logs/game.log` (the one before in
+`game.old.log`), the saves, `Fallout.ini` and `FalloutPrefs.ini` in
+`game/Documents/My Games/FalloutNV`, reports in `reports`, caches in `machine`. To move saves from a
+PC, copy them into `game/Documents/My Games/FalloutNV/Saves`.
+
+### Speed
+
+The CPU limits the game, the main thread most (the world's draw set-up is a third of it); the GPU
+has room. What the console runs with by default (each can be turned off in env.txt):
+
+| Setting | Default on the Switch | |
+| --- | --- | --- |
+| `NV_NATIVE_DRAW` | `1` | the world's draw made natively for the renderer, not through Direct3D 9 calls |
+| `NV_WGPU_SORT_DRAWS` | `1` | the render thread sorts and merges draws |
+| `NV_D3D9_HDR_WATCH` | `off` | no read-back of the HDR targets (a diagnostic) |
+| `NV_SETUP_CACHE` | `1` | the shadow light shader's matrices kept between an object's passes (`crates/engine-typed/src/shader/setup_cache.rs`; `check` compares them with the work) |
+| `NV_WGPU_ANISOTROPY` | `16` | anisotropic filtering on the world's textures, as a driver forces it (the game asks for it on few) |
+| `NV_SETUP_TIME` | off | `1`: the world draw's time by phase in the log every 5 s (a measuring aid) |
+
+`game/Documents/My Games/FalloutNV/Fallout.ini` and `FalloutPrefs.ini` hold the game's own
+settings (made at the first start). What was played with: `uGridsToLoad=3` in `[General]` of
+Fallout.ini (5, the default, loads more of the world around you, slower in the open); in
+FalloutPrefs.ini's `[Display]` the GPU's settings can stay high (`iMaxAnisotropy=16`,
+`iShadowMapResolution=1024`, `bDoDepthOfField=1`, and in `[Water]` `bUseWaterRefractions=1`,
+`bUseWaterDepth=1`, `bUseWaterDisplacements=1`; water reflections draw the world twice:
+`bUseWaterReflections=0`), and `iTexMipMapSkip=1` (Medium textures) leaves more memory. The new
+lighting is `[nv-rs Display]` in Fallout.ini: `bAmbientOcclusion=1` and `bSunShadows=1` cost the GPU
+and the render thread, not the main thread.
 
 ### env.txt: settings
 

@@ -595,7 +595,9 @@ pub fn render_standard(e: &mut Engine, pass: Ptr<RenderPass>, first: u32, second
     let state = geometry
         .addr()
         .wrapping_add(NiGeometry::m_PropertyState.off);
+    let timed = setup_time::start();
     let holder = add_to_geometry_group(e, geometry, data, Ptr::new(0), 0);
+    setup_time::stop(setup_time::GROUP, timed);
     let buffer = e.get(data, NiGeometryData::m_pkBuffData);
     let rest = |e: &mut Engine| {
         standard_set_up_and_draw(
@@ -632,8 +634,10 @@ pub fn render_standard(e: &mut Engine, pass: Ptr<RenderPass>, first: u32, second
 /// `NV_SETUP_TIME=1` (a measuring aid, not exe behaviour; port-added): the time [`render_standard`]'s set-ups
 /// and draw take with the kept records off, split by whether the draw is one they could take ([`keepable`]),
 /// one line every five seconds: how much of a frame the records could save before they are built for a
-/// renderer they do not run with yet (native drawing).
-mod setup_time {
+/// renderer they do not run with yet (native drawing). A second line splits every standard draw's time by
+/// phase ([`PHASES`]): which part of the path a cache or a faster call would have to take on, and a third the
+/// constant set-up's (`super::geometry::setup_geometry_constants`) own parts.
+pub(crate) mod setup_time {
     use std::cell::Cell;
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
@@ -643,11 +647,79 @@ mod setup_time {
         *ON.get_or_init(|| std::env::var("NV_SETUP_TIME").is_ok_and(|v| v.trim() == "1"))
     }
 
+    /// The phases of a standard draw, in the order [`render_standard`] runs them.
+    pub(super) const GROUP: usize = 0;
+    pub(super) const OWN_SETUP: usize = 1;
+    pub(super) const TEXTURES: usize = 2;
+    pub(super) const CONSTANTS: usize = 3;
+    pub(super) const STATES: usize = 4;
+    pub(super) const STREAMS: usize = 5;
+    pub(super) const IMMEDIATE: usize = 6;
+    pub(super) const DONE: usize = 7;
+    /// The constant set-up's parts, inside [`CONSTANTS`].
+    pub(crate) const C_MATRIX: usize = 8;
+    pub(crate) const C_LIGHTS: usize = 9;
+    pub(crate) const C_AMBIENT: usize = 10;
+    pub(crate) const C_CUBE_SHADOW: usize = 11;
+    pub(crate) const C_EYE: usize = 12;
+    pub(crate) const C_ENTRIES: usize = 13;
+    pub(crate) const C_MAPS: usize = 14;
+    pub(crate) const C_OTHER: usize = 15;
+    const COUNT: usize = 16;
+    /// The first of the constant set-up's parts: they go on a line of their own.
+    const FIRST_PART: usize = C_MATRIX;
+    const PHASES: [&str; COUNT] = [
+        "geometry group",
+        "own set-up (fc, fd, 102, ca, d1)",
+        "textures (00b7d200)",
+        "constants (00b7dab0)",
+        "blend, alpha, restore",
+        "streams (00e812f0)",
+        "immediate draw (slot 0xe0)",
+        "geometry end (00b7c320)",
+        "model matrix and world-view (00c4c2d0, 00b7c750)",
+        "lights",
+        "ambient and emittance",
+        "object-to-cube and shadow projection",
+        "eye position",
+        "vertex and pixel entries, toggles, clip planes",
+        "constant maps (00e826d0)",
+        "the rest (z write, special and shadow passes, the other property)",
+    ];
+
+    // The clock (never 0, which [`stop`] reads as off).
+    use engine_core::device_time::{ticks, ticks_per_second};
+
+    /// A phase's start: 0 with the measuring off (then [`stop`] does nothing).
+    #[inline(always)]
+    pub(crate) fn start() -> u64 {
+        if on() {
+            ticks()
+        } else {
+            0
+        }
+    }
+
+    /// A phase's end: its time since [`start`] added to the phase's total.
+    #[inline(always)]
+    pub(crate) fn stop(phase: usize, started: u64) {
+        if started != 0 {
+            let took = ticks().wrapping_sub(started);
+            PHASE_TICKS.with(|p| {
+                let mut all = p.get();
+                all[phase] += took;
+                p.set(all);
+            });
+        }
+    }
+
     thread_local! {
         /// Since the last line: when it started, the keepable draws and their time, the others and theirs.
         static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
         static KEEPABLE: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
         static OTHER: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+        /// Each phase's ticks since the last line.
+        static PHASE_TICKS: Cell<[u64; COUNT]> = const { Cell::new([0; COUNT]) };
     }
 
     pub(super) fn note(keepable: bool, took: Duration) {
@@ -680,6 +752,41 @@ mod setup_time {
             us_each(ot, on),
             elapsed.as_secs_f64()
         );
+        let phases = PHASE_TICKS.with(|p| p.replace([0; COUNT]));
+        let draws = (kn + on).max(1) as f64;
+        let line = |title: &str, range: std::ops::Range<usize>| {
+            let mut line = format!("NV_SETUP_TIME: {title} (ms a second, us a draw):");
+            for (name, t) in PHASES[range.clone()].iter().zip(&phases[range]) {
+                let secs = *t as f64 / ticks_per_second();
+                line.push_str(&format!(
+                    " {name} {:.1} / {:.2};",
+                    secs * 1e3 / elapsed.as_secs_f64(),
+                    secs * 1e6 / draws
+                ));
+            }
+            eprintln!("{}", line.trim_end_matches(';'));
+        };
+        line("by phase", 0..FIRST_PART);
+        line("the constants by part", FIRST_PART..COUNT);
+        // The device calls of this thread through the typed writer, in and out of the standard draws.
+        let (calls, t) = engine_core::device_time::take();
+        let secs = t as f64 / engine_core::device_time::ticks_per_second();
+        eprintln!(
+            "NV_SETUP_TIME: device calls through the writer: {:.0} a second, {:.1} ms a second, {:.2} us each, \
+             {:.1} a standard draw",
+            calls as f64 / elapsed.as_secs_f64(),
+            secs * 1e3 / elapsed.as_secs_f64(),
+            secs * 1e6 / calls.max(1) as f64,
+            calls as f64 / draws
+        );
+        if super::super::setup_cache::mode() != super::super::setup_cache::Mode::Off {
+            let [iu, im, id, wu, wm, wd] = super::super::setup_cache::take_counts();
+            eprintln!(
+                "NV_SETUP_TIME: set-up cache ({:?}): inverse {iu} used, {im} made, {id} differed; world-view {wu} used, \
+                 {wm} made, {wd} differed",
+                super::super::setup_cache::mode()
+            );
+        }
     }
 }
 
@@ -760,6 +867,7 @@ fn standard_set_up_and_draw(
         0xd1 => Some((SETUP_TYPE_D1, true)),
         _ => None,
     };
+    let mut timed = setup_time::start();
     if let Some((setup, then_third)) = own {
         if setup == SETUP_TYPES_FC_FD {
             typed_call!(
@@ -786,12 +894,14 @@ fn standard_set_up_and_draw(
                 crate::draw::setups::setup_type_102(e, Ptr::new(shader), Ptr::new(state))
             );
         }
+        setup_time::stop(setup_time::OWN_SETUP, timed);
+        timed = setup_time::start();
         first_then_second(e);
         if then_third {
             call_third(e);
         }
     } else {
-        shader_geometry_setups(e, shader, state);
+        shader_geometry_setups(e, shader, state, Some(&mut timed));
         if e.get(pass, RenderPass::ucSortFlag) != 0 {
             if second && !crate::draw::lists::shadow_pass(e, pass_type) {
                 shader_blend(e, shader, state);
@@ -811,9 +921,16 @@ fn standard_set_up_and_draw(
         }
         call_third(e);
     }
+    setup_time::stop(setup_time::STATES, timed);
+    timed = setup_time::start();
     shader_draw(e, shader, geometry, 0u32, buffer, state);
+    setup_time::stop(setup_time::STREAMS, timed);
+    timed = setup_time::start();
     render_immediate(e, geometry.addr(), holder);
+    setup_time::stop(setup_time::IMMEDIATE, timed);
+    timed = setup_time::start();
     shader_geometry_done(e, shader, state);
+    setup_time::stop(setup_time::DONE, timed);
 }
 
 // Typed from 00b99110
@@ -863,7 +980,7 @@ pub fn render_skinned(e: &mut Engine, pass: Ptr<RenderPass>, first: u32, second:
                 ],
             );
             if first_partition {
-                shader_geometry_setups(e, shader, state);
+                shader_geometry_setups(e, shader, state, None);
                 if e.get(pass, RenderPass::ucSortFlag) != 0
                     && !crate::draw::lists::shadow_pass(e, pass_type)
                 {
@@ -1105,9 +1222,20 @@ pub fn sort_alphas(e: &mut Engine, this: Ptr<BSBatchRenderer>, camera: u32, subt
 
 /// The shader's per-geometry textures and constants (slots 0x78 and 0x7c, `thiscall(shader, state)`):
 /// the shadow light shader's (`00b7d200`, `00b7dab0`) directly when the slots hold them, as its classes
-/// have; another shader's through the vtable. Each slot is read when its call is made.
+/// have; another shader's through the vtable. Each slot is read when its call is made. `timed` (a
+/// standard draw's): the measuring's phase start (`NV_SETUP_TIME`), ended here as the textures' and the
+/// constants' and started again after.
 #[inline(always)]
-fn shader_geometry_setups(e: &mut Engine, shader: u32, state: u32) {
+fn shader_geometry_setups(e: &mut Engine, shader: u32, state: u32, timed: Option<&mut u64>) {
+    let mut unused = 0;
+    let timed = timed.unwrap_or(&mut unused);
+    let measured = *timed != 0;
+    let restart = |t: &mut u64| {
+        if measured {
+            *t = setup_time::start();
+        }
+    };
+    restart(timed);
     if crate::slot_target(e, shader, slot::GEOMETRY_A) == 0x00b7_d200 {
         typed_call!(
             FAMILY,
@@ -1117,6 +1245,8 @@ fn shader_geometry_setups(e: &mut Engine, shader: u32, state: u32) {
     } else {
         e.vcall(shader, slot::GEOMETRY_A, &args![state]);
     }
+    setup_time::stop(setup_time::TEXTURES, *timed);
+    restart(timed);
     if crate::slot_target(e, shader, slot::GEOMETRY_B) == 0x00b7_dab0 {
         typed_call!(
             FAMILY,
@@ -1126,6 +1256,8 @@ fn shader_geometry_setups(e: &mut Engine, shader: u32, state: u32) {
     } else {
         e.vcall(shader, slot::GEOMETRY_B, &args![state]);
     }
+    setup_time::stop(setup_time::CONSTANTS, *timed);
+    restart(timed);
 }
 
 /// The shader's geometry end (slot 0x8c, `thiscall(shader, state)`): the shadow light shader's

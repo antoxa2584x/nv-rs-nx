@@ -67,6 +67,7 @@ pub mod call_trace;
 pub mod census;
 pub mod cxx_exception;
 pub mod d3dx_direct;
+pub mod device_time;
 pub mod draw_items;
 pub mod draw_thread;
 pub mod editor_ids;

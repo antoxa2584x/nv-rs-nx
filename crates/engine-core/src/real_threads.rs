@@ -6961,6 +6961,7 @@ fn device_words(
     args: &[u32],
     direct: impl FnOnce(&mut Engine, &'static crate::native_draw::Direct) -> bool,
 ) -> Ret {
+    let _timed = crate::device_time::Timer::start();
     if crate::native_draw::ever() {
         if let Some((addr, r)) = native_ready(e, this, slot) {
             if let Some(h) = r.hooks {
@@ -7046,6 +7047,7 @@ fn device_typed(
     typed: impl FnOnce(&mut Engine, &'static DeviceWriter) -> u32,
     direct: impl FnOnce(&mut Engine, &'static crate::native_draw::Direct) -> bool,
 ) -> Ret {
+    let _timed = crate::device_time::Timer::start();
     if crate::native_draw::ever() {
         if let Some((addr, r)) = native_ready(e, this, slot) {
             if let (Some(w), Some(h)) = (r.writer, r.hooks) {

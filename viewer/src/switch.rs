@@ -119,6 +119,16 @@ pub fn prepare() {
     default_var("NV_WGPU_CACHE", &format!("{OWN}/machine/wgpu-cache"));
     default_var("NV_D3DX_CACHE", &format!("{OWN}/machine/d3dx-cache"));
     default_var("NV_SETTINGS", &format!("{OWN}/settings.ini"));
+    // The console's speed settings, measured in play on a Switch (2026-12-07; README.md, "Speed"); env.txt turns
+    // each off: the world's draw made natively (`NV_NATIVE_DRAW=0`), the render thread's draws sorted and merged
+    // (`NV_WGPU_SORT_DRAWS=0`), no HDR watch (`NV_D3D9_HDR_WATCH=on`), the shadow light shader's matrices kept
+    // between passes (`NV_SETUP_CACHE=0`), and anisotropic filtering on the world's textures, which the GPU has
+    // room for (`NV_WGPU_ANISOTROPY=0`).
+    default_var("NV_NATIVE_DRAW", "1");
+    default_var("NV_WGPU_SORT_DRAWS", "1");
+    default_var("NV_D3D9_HDR_WATCH", "off");
+    default_var("NV_SETUP_CACHE", "1");
+    default_var("NV_WGPU_ANISOTROPY", "16");
     if let Err(e) = std::env::set_current_dir(OWN) {
         eprintln!("nv-rs: could not enter {OWN}: {e}");
     }

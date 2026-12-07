@@ -333,6 +333,19 @@ pub struct SamplerKey {
     pub filterable: bool,
 }
 
+/// `NV_WGPU_ANISOTROPY=N` (2 to 16; port-added, off by default): anisotropic filtering of at least `N` on every
+/// sampler the game filters trilinearly (linear minification, magnification and mip filters on a filterable
+/// texture: the world's textures), where the game itself asks for it only on a few (`D3DTEXF_ANISOTROPIC`, with
+/// `iMaxAnisotropy`). Point-filtered and unmipped samplers (the interface, render targets, shadow maps) stay as
+/// they are. As a driver's forced anisotropy: textures far off and at a slant stay sharp, for some GPU time.
+fn forced_anisotropy() -> Option<u8> {
+    static FORCED: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| {
+        let n: u8 = std::env::var("NV_WGPU_ANISOTROPY").ok()?.trim().parse().ok()?;
+        (n > 1).then_some(n.min(16))
+    })
+}
+
 impl SamplerKey {
     pub fn new(s: &[u32; 14], filterable: bool) -> Self {
         SamplerKey {
@@ -367,8 +380,13 @@ impl SamplerKey {
                 wgpu::FilterMode::Nearest
             }
         };
-        let anisotropic =
-            self.filterable && (self.min == 3 || self.mag == 3) && self.anisotropy > 1;
+        // `NV_WGPU_ANISOTROPY`: at least that much for a sampler the game filters trilinearly.
+        let forced = forced_anisotropy()
+            .filter(|_| self.filterable && self.min >= 2 && self.mag >= 2 && self.mip >= 2);
+        let anisotropy = forced.map_or(self.anisotropy, |n| n.max(self.anisotropy));
+        let anisotropic = (forced.is_some()
+            || (self.filterable && (self.min == 3 || self.mag == 3)))
+            && anisotropy > 1;
         let mip = if anisotropic || (self.mip >= 2 && self.filterable) {
             wgpu::MipmapFilterMode::Linear
         } else {
@@ -399,7 +417,7 @@ impl SamplerKey {
             lod_max_clamp,
             compare: None,
             anisotropy_clamp: if anisotropic {
-                u16::from(self.anisotropy)
+                u16::from(anisotropy)
             } else {
                 1
             },

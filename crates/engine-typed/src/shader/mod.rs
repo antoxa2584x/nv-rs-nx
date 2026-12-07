@@ -40,6 +40,7 @@ pub mod constants;
 pub mod geometry;
 pub mod layout;
 pub mod lighting;
+pub mod setup_cache;
 pub mod shadow_maps;
 pub mod state;
 pub mod tasks;

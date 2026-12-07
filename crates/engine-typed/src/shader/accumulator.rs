@@ -665,15 +665,124 @@ pub fn set_world_view_constants(e: &mut Engine, this: u32, _unused: u32, transfo
     world_view_constants_now(e, this, transform);
 }
 
-/// [`set_world_view_constants`]'s work (a kept draw record makes the call again with the frame's camera).
+/// [`set_world_view_constants`]'s work (a kept draw record makes the call again with the frame's camera), through
+/// the set-up cache when it is on ([`super::setup_cache`]).
 #[inline(always)]
 fn world_view_constants_now(e: &mut Engine, this: u32, transform: u32) {
+    use super::setup_cache::{self as cache, Mode};
+    let mode = cache::mode();
+    if mode == Mode::Off || crate::draw::keep::building() {
+        world_view_work(e, this, transform, false);
+        return;
+    }
+    let renderer = e.global::<u32>(this.wrapping_add(0x18));
+    let key = world_view_key(e, renderer, transform);
+    let found = cache::world_view(transform, &key);
+    if mode == Mode::On {
+        if let Some(kept) = found {
+            world_view_again(e, renderer, transform, &kept);
+            return;
+        }
+    }
+    let Some(made) = world_view_work(e, this, transform, true) else {
+        return;
+    };
+    if found.is_some_and(|kept| kept != made) {
+        cache::differed(true);
+    }
+    cache::keep_world_view(transform, key, made);
+}
+
+/// The words the world-view set-up reads ([`super::setup_cache::WorldViewKey`]): the transform's 13, the world
+/// origin's 3 ([`make_matrix`]), the renderer's view matrix (the multiply's second operand) and its two
+/// directions ([`set_world_transform`]), and the renderer.
+fn world_view_key(e: &Engine, renderer: u32, transform: u32) -> super::setup_cache::WorldViewKey {
+    type R = NiDX9Renderer;
+    let r = Ptr::<R>::new(renderer);
+    let mut key = [0u32; 39];
+    for (i, word) in (0u32..).zip(key[..13].iter_mut()) {
+        *word = e.global::<u32>(transform.wrapping_add(4 * i));
+    }
+    for (i, word) in (0u32..).zip(key[13..16].iter_mut()) {
+        *word = capture::own_at::<u32>(e, ORIGIN.wrapping_add(4 * i));
+    }
+    let view = renderer.wrapping_add(R::m_kView.off);
+    for (i, word) in (0u32..).zip(key[16..32].iter_mut()) {
+        *word = capture::own_at::<u32>(e, view.wrapping_add(4 * i));
+    }
+    for i in 0..3u32 {
+        key[32 + i as usize] = capture::own_at::<u32>(e, elem_addr(r, R::kDirectionA, i, 4));
+        key[35 + i as usize] = capture::own_at::<u32>(e, elem_addr(r, R::kDirectionB, i, 4));
+    }
+    key[38] = renderer;
+    key
+}
+
+/// The world-view set-up from a kept entry: the words [`world_view_work`] would write, in its order, with the
+/// render state's notice and the upload it makes.
+fn world_view_again(
+    e: &mut Engine,
+    renderer: u32,
+    transform: u32,
+    kept: &super::setup_cache::WorldView,
+) {
+    type R = NiDX9Renderer;
+    let this = Ptr::<R>::new(renderer);
+    let world = renderer.wrapping_add(R::m_kWorld.off);
+    capture::own_image(e, world, 0x40, |e, world| {
+        for (i, w) in (0u32..).zip(kept.world) {
+            e.mem.set_u32(world.wrapping_add(4 * i), w);
+        }
+    });
+    let state = e.get(this, R::m_pkRenderState);
+    if crate::slot_target(e, state.addr(), SLOT_STATE_TRANSFORM) == 0x00e8_79e0 {
+        typed_call!(FAMILY, 0x00e8_79e0, state::set_alpha_test_of(e, state, transform));
+    } else {
+        e.vcall(state.addr(), SLOT_STATE_TRANSFORM, &args![transform]);
+    }
+    for i in 0..3u32 {
+        capture::set_own_at(e, elem_addr(this, R::kModelDirectionA, i, 4), kept.directions[i as usize]);
+    }
+    for i in 0..3u32 {
+        capture::set_own_at(e, elem_addr(this, R::kModelDirectionB, i, 4), kept.directions[3 + i as usize]);
+    }
+    e.with_stack(0x40, |e, matrix| {
+        for (i, w) in (0u32..).zip(kept.upload) {
+            e.mem.set_u32(matrix.addr().wrapping_add(4 * i), w);
+        }
+        set_vertex_constants(e, 0, matrix.addr(), 4);
+    });
+}
+
+/// The world-view set-up as the exe makes it; with `keep`, the words it wrote, for the set-up cache.
+#[inline(always)]
+fn world_view_work(
+    e: &mut Engine,
+    this: u32,
+    transform: u32,
+    keep: bool,
+) -> Option<super::setup_cache::WorldView> {
     let renderer = Ptr::<NiDX9Renderer>::new(e.global::<u32>(this.wrapping_add(0x18)));
     typed_call!(
         FAMILY,
         0x00e6_fbb0,
         set_world_transform(e, renderer, Ptr::new(transform), 0u8)
     );
+    let mut made = keep.then(|| {
+        type R = NiDX9Renderer;
+        let world = renderer.addr().wrapping_add(R::m_kWorld.off);
+        let mut kept = super::setup_cache::WorldView::default();
+        for (i, w) in (0u32..).zip(kept.world.iter_mut()) {
+            *w = capture::own_at::<u32>(e, world.wrapping_add(4 * i));
+        }
+        for i in 0..3u32 {
+            kept.directions[i as usize] =
+                capture::own_at::<u32>(e, elem_addr(renderer, R::kModelDirectionA, i, 4));
+            kept.directions[3 + i as usize] =
+                capture::own_at::<u32>(e, elem_addr(renderer, R::kModelDirectionB, i, 4));
+        }
+        kept
+    });
     let renderer = e.global::<u32>(this.wrapping_add(0x18));
     e.with_stack(0x40, |e, matrix| {
         // The renderer's matrices are the drawing side's own (`draw::statics::RENDERER_BLOCKS`): read through an
@@ -693,8 +802,14 @@ fn world_view_constants_now(e: &mut Engine, this: u32, transform: u32) {
                 );
             },
         );
+        if let Some(made) = made.as_mut() {
+            for (i, w) in (0u32..).zip(made.upload.iter_mut()) {
+                *w = e.mem.u32(matrix.addr().wrapping_add(4 * i));
+            }
+        }
         set_vertex_constants(e, 0, matrix.addr(), 4);
     });
+    made
 }
 
 // Typed from 00b7c7b0
