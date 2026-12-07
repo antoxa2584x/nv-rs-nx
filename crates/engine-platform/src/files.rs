@@ -946,23 +946,35 @@ fn host_error(err: &std::io::Error) -> u32 {
 /// made in this run, else the player's (`FILE_ATTRIBUTE_*` as the file system keeps them);
 /// `None` when there is none.
 pub fn attributes(e: &Engine, path: &[u8]) -> Option<u32> {
+    run_attributes(e, path).unwrap_or_else(|| host_attributes(path))
+}
+
+/// [`attributes`]' answer where this run decides it (a file or directory the game made, a file
+/// it deleted); `None` where the player's disk does ([`host_attributes`]).
+fn run_attributes(e: &Engine, path: &[u8]) -> Option<Option<u32>> {
     let k = key(path);
     let trimmed = key(path.strip_suffix(b"\\").unwrap_or(path));
     if state_ref!(e).disk.files.contains_key(&k) {
-        return Some(
+        return Some(Some(
             state_ref!(e)
                 .disk
                 .entries
                 .get(&k)
                 .map_or(FILE_ATTRIBUTE_ARCHIVE, |entry| entry.attributes),
-        );
+        ));
     }
     if state_ref!(e).disk.directories.contains(&trimmed) {
-        return Some(FILE_ATTRIBUTE_DIRECTORY);
+        return Some(Some(FILE_ATTRIBUTE_DIRECTORY));
     }
     if state_ref!(e).disk.deleted.contains(&k) {
-        return None;
+        return Some(None);
     }
+    None
+}
+
+/// [`attributes`]' answer from the player's disk: the host only, no platform state and no game
+/// memory.
+fn host_attributes(path: &[u8]) -> Option<u32> {
     let meta = std::fs::metadata(real_path(path)).ok()?;
     #[cfg(windows)]
     {
@@ -984,7 +996,15 @@ pub fn attributes(e: &Engine, path: &[u8]) -> Option<u32> {
 /// `INVALID_FILE_ATTRIBUTES` with `ERROR_FILE_NOT_FOUND`.
 pub fn get_file_attributes_a(e: &mut Engine, name: Ptr) -> u32 {
     let path = full_path(e, &e.mem.cstr(name.addr()));
-    match attributes(e, &path) {
+    // The player's disk asked with the kernel lock given back: on the Switch's SD card the sound
+    // thread's questions held main's platform calls up to 17 ms a frame outdoors.
+    let found = match run_attributes(e, &path) {
+        Some(found) => found,
+        None => engine_core::real_threads::without_kernel_lock_if_outermost(e, || {
+            host_attributes(&path)
+        }),
+    };
+    match found {
         Some(a) => a,
         None => {
             e.kernel.last_error = ERROR_FILE_NOT_FOUND;
