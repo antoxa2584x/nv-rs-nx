@@ -214,6 +214,7 @@ pub fn level(entry: u16) -> u8 {
 /// (`device.rs`'s `BLIT`: the same rectangle and filtering) with the ramp as a fourth binding.
 /// A level is the nearest of 256 to the sampled colour (exact for a copy at the same size; a
 /// stretched copy's blend is taken to its nearest level first, as an 8-bit frame would hold it).
+/// Alpha 1, as the plain copy into the window's frame writes it (`blit_pipeline`'s `screen`).
 pub(crate) const SHADER: &str = "
 struct Rect { uv: vec4<f32> }
 @group(0) @binding(0) var t: texture_2d<f32>;
@@ -233,7 +234,7 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
     let k = min(vec3<u32>(round(saturate(c.rgb) * 255.0)), vec3<u32>(255u));
     let w = vec3<u32>(ramp[k.r].x, ramp[k.g].y, ramp[k.b].z);
     let l = (w * 255u + vec3<u32>(32767u)) / vec3<u32>(65535u);
-    return vec4<f32>(vec3<f32>(l) / 255.0, c.a);
+    return vec4<f32>(vec3<f32>(l) / 255.0, 1.0);
 }
 ";
 

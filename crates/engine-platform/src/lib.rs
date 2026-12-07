@@ -248,6 +248,9 @@ pub fn end_process(code: i32) -> ! {
     // What the start screen's capture still holds reaches the console and the log first.
     d3d9_wgpu::loading::finish_output();
     engine_core::profile::stop();
+    // The Switch: the process is ended from the main thread (it waits for this there).
+    #[cfg(target_os = "horizon")]
+    let _ = d3d9real::exit_on_main_thread(code);
     std::process::exit(code)
 }
 

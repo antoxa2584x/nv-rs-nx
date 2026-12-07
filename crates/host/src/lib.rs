@@ -528,6 +528,12 @@ const FIRST_STARTS: &str = "nv-rs on this system: built and unit-tested here, bu
 fn first_starts(x86_64: bool) -> String {
     if x86_64 {
         FIRST_STARTS.to_string()
+    } else if cfg!(target_os = "horizon") {
+        format!(
+            "{FIRST_STARTS} On the Switch: an experimental homebrew build (switch/README.md); \
+             maths differs from a PC's in the last bits in a few functions; no controllers or \
+             sound yet."
+        )
     } else {
         format!(
             "{FIRST_STARTS} On this processor: builds and passes unit tests on Apple silicon; \
@@ -582,12 +588,13 @@ fn stop_off_windows(
 
 /// [`not_provided_here`]'s answer for the processor `arch` on the system `os`
 /// (`std::env::consts::ARCH`, `OS`): x86-64 goes on (Linux, macOS), aarch64 on macOS only (Apple
-/// silicon: built and unit-tested on CI's Mac); anything else, ARM Linux included (never built
-/// or tested), is refused, naming the processor and the system.
+/// silicon: built and unit-tested on CI's Mac) and on the Switch (horizon: the NRO, switch/README.md,
+/// the same software x87 and estimates as Apple silicon); anything else, ARM Linux included
+/// (never built or tested), is refused, naming the processor and the system.
 #[cfg(any(not(windows), test))]
 fn not_provided_on(arch: &str, os: &str) -> Result<(), String> {
     match (arch, os) {
-        ("x86_64", _) | ("aarch64", "macos") => Ok(()),
+        ("x86_64", _) | ("aarch64", "macos" | "horizon") => Ok(()),
         (arch, os) => Err(format!(
             "{REFUSAL_START}nothing has been built or tested for this processor on this system \
              ({arch}, {os}) yet: x86-64, and Apple silicon on macOS, are"

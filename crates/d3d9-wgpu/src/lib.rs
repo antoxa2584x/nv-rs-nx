@@ -44,6 +44,8 @@ pub mod loading;
 mod prepare;
 pub mod ramp;
 pub mod scene_light;
+#[cfg(target_os = "horizon")]
+mod screen_test;
 pub mod shot;
 pub mod sm;
 pub mod state;
@@ -101,6 +103,8 @@ pub use window::window_changed;
 pub use window::NoFrame;
 #[cfg(not(windows))]
 pub use window::{register_window, GameWindow};
+#[cfg(target_os = "horizon")]
+pub use screen_test::screen_test;
 
 /// The Direct3D 9 calls carried out on wgpu.
 pub struct WgpuBackend {

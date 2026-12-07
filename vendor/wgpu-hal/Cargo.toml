@@ -325,9 +325,17 @@ features = [
 ]
 default-features = false
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.ash]
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "horizon")))'.dependencies.ash]
 version = "0.38"
 optional = true
+
+# nv-rs: the Switch (horizon) has no dlopen: Vulkan (Mesa's NVK) is linked in, so ash's entry
+# points are the linked ones (`ash::Entry::linked`, instance.rs), without libloading.
+[target.'cfg(target_os = "horizon")'.dependencies.ash]
+version = "0.38"
+optional = true
+default-features = false
+features = ["linked", "debug", "std"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.gpu-allocator]
 version = "0.28"
@@ -340,7 +348,7 @@ version = "6"
 features = ["dynamic"]
 optional = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.libloading]
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "horizon")))'.dependencies.libloading]
 version = "0.8"
 optional = true
 

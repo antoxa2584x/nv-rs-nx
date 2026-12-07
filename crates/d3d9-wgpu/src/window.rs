@@ -293,6 +293,29 @@ impl Window {
             .first()
             .copied()
             .unwrap_or(wgpu::CompositeAlphaMode::Auto);
+        // The Switch: opaque when offered. Its compositor blends the program's layer by the
+        // frame's alpha, and the game's back buffer is X8R8G8B8, whose fourth byte is no alpha
+        // (often 0): the console runs presented at 60 fps and showed black. nfsmw-nx's Switch
+        // presenter asks for opaque the same way. What is offered and taken is said once.
+        #[cfg(target_os = "horizon")]
+        {
+            if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+                c.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+            }
+            // And RGBA, the display's own order (libnx's framebuffer formats are all RGBA; NVK's
+            // surface lists Rgba8Unorm first): the console runs took Bgra8Unorm, as on a PC,
+            // presented 60 frames a second and showed black.
+            if caps.formats.contains(&wgpu::TextureFormat::Rgba8Unorm) {
+                c.format = wgpu::TextureFormat::Rgba8Unorm;
+            }
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "NV_D3D9 wgpu: the screen's surface offers formats {:?} and alpha {:?}: {:?}, {:?} taken",
+                    caps.formats, caps.alpha_modes, c.format, c.alpha_mode
+                );
+            }
+        }
         c.usage = wgpu::TextureUsages::RENDER_ATTACHMENT
             | if self.copies {
                 caps.usages & wgpu::TextureUsages::COPY_SRC

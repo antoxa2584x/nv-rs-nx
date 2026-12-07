@@ -14,6 +14,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// The Switch NRO's start (nv-rs's folder on the SD card, the log, the play run's variables).
+#[cfg(target_os = "horizon")]
+mod switch;
+
 const USAGE: &str = "\
 nv-viewer - run Fallout: New Vegas through the engine port
 
@@ -213,9 +217,13 @@ fn command_line() -> Vec<OsString> {
     {
         std::env::args().skip(1).map(OsString::from).collect()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "horizon")))]
     {
         std::env::args_os().skip(1).collect()
+    }
+    #[cfg(target_os = "horizon")]
+    {
+        switch::with_default_game(std::env::args_os().skip(1).collect())
     }
 }
 
@@ -269,7 +277,14 @@ fn main() {
     // (`host::run_on_main_thread`). Everywhere else the program runs here, as before.
     #[cfg(target_vendor = "apple")]
     host::run_on_main_thread(Box::new(run));
-    #[cfg(not(target_vendor = "apple"))]
+    // The Switch: nv-rs's folder and the log first; the main thread then runs libnx's applet loop
+    // (the HOME menu, the system's close) while the program runs on a thread of its own.
+    #[cfg(target_os = "horizon")]
+    {
+        switch::prepare();
+        host::run_on_main_thread(Box::new(run));
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "horizon")))]
     run()
 }
 

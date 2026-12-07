@@ -241,7 +241,8 @@ impl super::Instance {
         if cfg!(all(
             unix,
             not(target_os = "android"),
-            not(target_os = "macos")
+            not(target_os = "macos"),
+            not(target_os = "horizon")
         )) {
             // VK_KHR_xlib_surface
             extensions.push(khr::xlib_surface::NAME);
@@ -257,6 +258,11 @@ impl super::Instance {
         if cfg!(target_os = "windows") {
             // VK_KHR_win32_surface
             extensions.push(khr::win32_surface::NAME);
+        }
+        // nv-rs: the Switch's window (libnx's NWindow), `create_surface_from_nwindow`.
+        if cfg!(target_os = "horizon") {
+            // VK_NN_vi_surface
+            extensions.push(ash::nn::vi_surface::NAME);
         }
         if cfg!(target_os = "macos") {
             // VK_EXT_metal_surface
@@ -519,6 +525,32 @@ impl super::Instance {
         Ok(self.create_surface_from_vk_surface_khr(surface, window_handle))
     }
 
+    /// nv-rs: a surface on the Switch's window: libnx's `NWindow` (the default one, the screen),
+    /// which the program hands over as an Orbital window handle (raw-window-handle has no Horizon
+    /// one; Orbital's is a bare window pointer), through `VK_NN_vi_surface` as nfsmw-nx's Switch
+    /// presenter makes its surface.
+    #[cfg(target_os = "horizon")]
+    fn create_surface_from_nwindow(
+        &self,
+        nwindow: *mut c_void,
+    ) -> Result<super::Surface, crate::InstanceError> {
+        if !self.shared.extensions.contains(&ash::nn::vi_surface::NAME) {
+            return Err(crate::InstanceError::new(String::from(
+                "Vulkan driver does not support VK_NN_vi_surface",
+            )));
+        }
+        let surface = {
+            let info = vk::ViSurfaceCreateInfoNN::default()
+                .flags(vk::ViSurfaceCreateFlagsNN::empty())
+                .window(nwindow);
+            let vi_loader = ash::nn::vi_surface::Instance::new(&self.shared.entry, &self.shared.raw);
+            unsafe { vi_loader.create_vi_surface(&info, None) }.map_err(|e| {
+                crate::InstanceError::new(format!("vkCreateViSurfaceNN failed: {e:?}"))
+            })?
+        };
+        Ok(self.create_surface_from_vk_surface_khr(surface, None))
+    }
+
     #[cfg(target_vendor = "apple")]
     fn create_surface_from_layer(
         &self,
@@ -579,7 +611,10 @@ impl super::Instance {
             // a new release can happen.
             #[cfg(target_env = "ohos")]
             let loaded = ash::Entry::load_from("libvulkan.so");
-            #[cfg(not(target_env = "ohos"))]
+            // nv-rs: the Switch's Vulkan (Mesa's NVK) is linked into the program.
+            #[cfg(target_os = "horizon")]
+            let loaded: Result<ash::Entry, core::convert::Infallible> = Ok(ash::Entry::linked());
+            #[cfg(not(any(target_env = "ohos", target_os = "horizon")))]
             let loaded = ash::Entry::load();
             loaded
         }
@@ -931,6 +966,8 @@ impl crate::Instance for super::Instance {
                 let layer = unsafe { raw_window_metal::Layer::from_ui_view(handle.ui_view) };
                 self.create_surface_from_layer(layer)
             }
+            #[cfg(target_os = "horizon")]
+            (Rwh::Orbital(handle), _) => self.create_surface_from_nwindow(handle.window.as_ptr()),
             (_, _) => Err(crate::InstanceError::new(format!(
                 "window handle {window_handle:?} is not a Vulkan-compatible handle"
             ))),

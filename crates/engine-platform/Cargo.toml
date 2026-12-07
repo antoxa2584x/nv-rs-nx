@@ -46,14 +46,18 @@ windows = { version = "0.58", features = ["Win32_Devices_DeviceAndDriverInstalla
 # (Cantarell, OFL-1.1), a rasteriser and calls to desktop programs; without it such a desktop shows
 # the framed window with a plain frame and no title. The borderless window (play's default) has
 # no frame either way.
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(all(not(windows), not(target_os = "horizon")))'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# The window's handles for wgpu everywhere but Windows; on the Switch (horizon) the window is
+# libnx's default NWindow (d3d9real/nx_window.rs), handed over as an Orbital window handle.
+[target.'cfg(not(windows))'.dependencies]
 raw-window-handle = "=0.6.2"
 
 # The keyboard library winit loads at run time (libxkbcommon, and libxkbcommon-x11 on X11), looked
 # for before the window is made, so that a missing one ends the run with a line naming it (winit
 # would stop its thread with a panic). Already in the lock through winit.
-[target.'cfg(all(not(windows), not(target_vendor = "apple")))'.dependencies]
+[target.'cfg(all(not(windows), not(target_vendor = "apple"), not(target_os = "horizon")))'.dependencies]
 xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 # Linux: the game pads' event devices (xinput/linux.rs: their requests, poll, and the kernel's

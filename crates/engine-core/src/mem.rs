@@ -336,7 +336,7 @@ mod host {
 /// need the system's own pages to be 4 KiB, which they are not on macOS on Apple silicon,
 /// 16 KiB, nor on some 64-bit ARM Linux systems, 16 or 64 KiB; `MAP_FIXED` needs an address on
 /// a page of the system's own.)
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "horizon")))]
 mod host {
     use std::ffi::{c_int, c_void};
 
@@ -460,6 +460,219 @@ mod host {
     pub unsafe fn release(p: *mut u8, len: usize) {
         // A failure here leaves only address space behind, so a drop does not panic over it.
         let _ = munmap(p.cast::<c_void>(), len);
+    }
+}
+
+/// The host's virtual memory calls on the Switch (Horizon, through libnx): there is no `mmap`,
+/// and the system gives no memory to address space on first touch, so committing is real work.
+/// The block is address space found for code memory and reserved in libnx's map of the address
+/// space (`virtmemFindCodeMemory`, `virtmemAddReservation`), aligned to [`CHUNK`]. Committing
+/// backs each [`CHUNK`] of the range that has no backing yet with heap memory, zeroed, mapped at
+/// its place in the block (`svcMapProcessCodeMemory`, which leaves the heap copy unusable) and
+/// made readable and writable (`svcSetProcessMemoryPermission`). nfsmw-nx's Switch guest memory
+/// makes its window the same way. Handing back zeroes the bytes in place: the backing stays
+/// mapped until the block is released, so a page committed again reads zero without a system
+/// call. (Handing whole chunks back to the heap, which [`Mem::unmap`]'s large hand-backs would
+/// want on a 4 GB console, is left for later.)
+///
+/// The pieces are 2 MiB so the kernel can map each with one block descriptor, and so the guest's
+/// scattered 4 KiB commits make a few hundred mappings, not hundreds of thousands. Every call is
+/// made under one lock: [`Mem`] already serialises its maps, the lock keeps the chunk table right
+/// whatever calls.
+#[cfg(target_os = "horizon")]
+mod host {
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    /// The unit of backing: 2 MiB, aligned.
+    pub const CHUNK: usize = 2 << 20;
+
+    type Handle = u32;
+    type NxResult = u32;
+    const PERM_RW: u32 = 3;
+
+    extern "C" {
+        fn envGetOwnProcessHandle() -> Handle;
+        fn virtmemLock();
+        fn virtmemUnlock();
+        fn virtmemFindCodeMemory(size: usize, guard_size: usize) -> *mut c_void;
+        fn virtmemAddReservation(mem: *mut c_void, size: usize) -> *mut c_void;
+        fn virtmemRemoveReservation(rv: *mut c_void);
+        fn svcMapProcessCodeMemory(proc_: Handle, dst: u64, src: u64, size: u64) -> NxResult;
+        fn svcUnmapProcessCodeMemory(proc_: Handle, dst: u64, src: u64, size: u64) -> NxResult;
+        fn svcSetProcessMemoryPermission(proc_: Handle, addr: u64, size: u64, perm: u32)
+            -> NxResult;
+        fn memalign(align: usize, size: usize) -> *mut c_void;
+        fn free(p: *mut c_void);
+        fn svcQueryMemory(info: *mut MemoryInfo, page_info: *mut u32, addr: u64) -> NxResult;
+    }
+
+    /// libnx's `MemoryInfo` (svcQueryMemory's answer).
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryInfo {
+        addr: u64,
+        size: u64,
+        kind: u32,
+        attr: u32,
+        perm: u32,
+        ipc_refcount: u32,
+        device_refcount: u32,
+        padding: u32,
+    }
+
+    /// Checks, before a chunk is mapped, that it lies in a block from [`reserve`] and that nothing
+    /// is mapped there: a chunk anywhere else would take the program's own memory (its code made
+    /// writable and not executable stops every thread at once). Stops the run naming what is
+    /// there otherwise.
+    fn check_free(s: &State, chunk: usize) {
+        let inside = s
+            .blocks
+            .range(..=chunk)
+            .next_back()
+            .is_some_and(|(&block, _)| chunk >= block && chunk + CHUNK <= block + RESERVED.load(std::sync::atomic::Ordering::Relaxed));
+        let mut info = MemoryInfo::default();
+        let mut page = 0;
+        // SAFETY: a query of this process's own address space into a local.
+        let r = unsafe { svcQueryMemory(&mut info, &mut page, chunk as u64) };
+        assert!(
+            inside && r == 0 && info.kind == 0,
+            "guest memory: the chunk at {chunk:#x} is not free address space of its block (in a \
+             block: {inside}; there: kind {:#x}, permission {:#x}, {:#x}+{:#x})",
+            info.kind,
+            info.perm,
+            info.addr,
+            info.size
+        );
+    }
+
+    /// The bytes each block reserves (they are all the same size: the guest space and its table).
+    static RESERVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Every block's state: the chunks backed so far (their address in a block, the heap memory
+    /// behind them) and each block's reservation (its start, the libnx record).
+    struct State {
+        chunks: BTreeMap<usize, usize>,
+        blocks: BTreeMap<usize, usize>,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        chunks: BTreeMap::new(),
+        blocks: BTreeMap::new(),
+    });
+
+    fn state() -> std::sync::MutexGuard<'static, State> {
+        STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The kernel's name for the current process, which it takes wherever a process handle is
+    /// asked for (`CUR_PROCESS_HANDLE`).
+    const CURRENT_PROCESS: Handle = 0xFFFF_8001;
+
+    /// This process's handle: the one the homebrew loader gave (`envGetOwnProcessHandle`), else
+    /// the kernel's name for the current process (a program started without the loader's
+    /// handle, as an emulator starts an NRO, has none: libnx then answers 0).
+    fn own_process() -> Handle {
+        // SAFETY: reads libnx's copy of what the loader handed over.
+        match unsafe { envGetOwnProcessHandle() } {
+            0 => CURRENT_PROCESS,
+            h => h,
+        }
+    }
+
+    pub fn reserve(len: usize) -> *mut u8 {
+        let len = len.next_multiple_of(CHUNK);
+        // One chunk more than asked, so the block can start on a chunk boundary.
+        // SAFETY: libnx's map of the address space, under its own lock as its documentation asks.
+        let (start, rv) = unsafe {
+            virtmemLock();
+            let found = virtmemFindCodeMemory(len + CHUNK, 0);
+            let rv = if found.is_null() {
+                std::ptr::null_mut()
+            } else {
+                virtmemAddReservation(found, len + CHUNK)
+            };
+            virtmemUnlock();
+            (found as usize, rv)
+        };
+        assert!(
+            start != 0 && !rv.is_null(),
+            "could not reserve {len:#x} bytes of address space for guest memory"
+        );
+        let block = start.next_multiple_of(CHUNK);
+        RESERVED.store(len, std::sync::atomic::Ordering::Relaxed);
+        state().blocks.insert(block, rv as usize);
+        eprintln!(
+            "guest memory: {} MiB of address space reserved at {block:#x}..{:#x}",
+            len >> 20,
+            block + len
+        );
+        block as *mut u8
+    }
+
+    /// # Safety
+    /// `[p, p + len)` lies inside a block from [`reserve`].
+    pub unsafe fn commit(p: *mut u8, len: usize) {
+        let mut s = state();
+        let from = p as usize / CHUNK * CHUNK;
+        let to = (p as usize + len).next_multiple_of(CHUNK);
+        let process = own_process();
+        for chunk in (from..to).step_by(CHUNK) {
+            if s.chunks.contains_key(&chunk) {
+                continue;
+            }
+            check_free(&s, chunk);
+            let backing = memalign(CHUNK, CHUNK);
+            assert!(
+                !backing.is_null(),
+                "guest memory: out of memory backing {chunk:#x} ({} MiB backed)",
+                s.chunks.len() * (CHUNK >> 20)
+            );
+            std::ptr::write_bytes(backing.cast::<u8>(), 0, CHUNK);
+            let r = svcMapProcessCodeMemory(process, chunk as u64, backing as u64, CHUNK as u64);
+            assert_eq!(r, 0, "guest memory: svcMapProcessCodeMemory at {chunk:#x}: {r:#x}");
+            let r = svcSetProcessMemoryPermission(process, chunk as u64, CHUNK as u64, PERM_RW);
+            assert_eq!(r, 0, "guest memory: svcSetProcessMemoryPermission at {chunk:#x}: {r:#x}");
+            s.chunks.insert(chunk, backing as usize);
+        }
+    }
+
+    /// Zeroes what of `[p, p + len)` has backing; the rest reads as unmapped already.
+    ///
+    /// # Safety
+    /// `[p, p + len)` lies inside a block from [`reserve`], and nothing refers into it.
+    pub unsafe fn decommit(p: *mut u8, len: usize) {
+        let s = state();
+        let (lo, hi) = (p as usize, p as usize + len);
+        for (&chunk, _) in s.chunks.range(lo / CHUNK * CHUNK..hi) {
+            let a = lo.max(chunk);
+            let b = hi.min(chunk + CHUNK);
+            if a < b {
+                std::ptr::write_bytes(a as *mut u8, 0, b - a);
+            }
+        }
+    }
+
+    /// # Safety
+    /// `p` is a block from [`reserve`] of `len` bytes, and nothing uses it after this.
+    pub unsafe fn release(p: *mut u8, len: usize) {
+        let mut s = state();
+        let (lo, hi) = (p as usize, p as usize + len.next_multiple_of(CHUNK));
+        let process = own_process();
+        let backed: Vec<(usize, usize)> = s.chunks.range(lo..hi).map(|(&c, &b)| (c, b)).collect();
+        for (chunk, backing) in backed {
+            // A failure leaves the chunk mapped and its heap memory lost, nothing worse.
+            if svcUnmapProcessCodeMemory(process, chunk as u64, backing as u64, CHUNK as u64) == 0 {
+                free(backing as *mut c_void);
+            }
+            s.chunks.remove(&chunk);
+        }
+        if let Some(rv) = s.blocks.remove(&lo) {
+            virtmemLock();
+            virtmemRemoveReservation(rv as *mut c_void);
+            virtmemUnlock();
+        }
     }
 }
 

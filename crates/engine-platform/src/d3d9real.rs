@@ -60,10 +60,17 @@ use windows::Win32::Graphics::Direct3D9::*;
 mod win32;
 #[cfg(windows)]
 use win32 as window_layer;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "horizon")))]
 mod winit_window;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "horizon")))]
 use winit_window as window_layer;
+// The Switch (Horizon): its one screen, libnx's default window.
+#[cfg(target_os = "horizon")]
+mod nx_window;
+#[cfg(target_os = "horizon")]
+use nx_window as window_layer;
+#[cfg(target_os = "horizon")]
+pub(crate) use nx_window::exit_on_main_thread;
 // The keyboard and mouse of a window layer other than Win32's, into [`Input`].
 mod input;
 use window_layer::window_thread;

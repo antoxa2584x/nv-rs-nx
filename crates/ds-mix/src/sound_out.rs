@@ -820,9 +820,25 @@ pub fn float_format(rate: u32, layout: Layout) -> [u8; 40] {
     f
 }
 
+/// The Switch (Horizon): no output device yet (libnx's audio renderer is still to come), so the
+/// game runs as on a machine with no speakers: [`device_mix`] answers none and the stream is
+/// refused, which the DirectSound layer already plays on without.
+#[cfg(target_os = "horizon")]
+mod device {
+    use super::*;
+
+    pub fn mix() -> Option<(u32, Layout)> {
+        None
+    }
+
+    pub fn start(_source: Arc<Mutex<dyn Source>>, _want: Option<Layout>) -> Result<Output, Refused> {
+        Err(Refused::NoDevice)
+    }
+}
+
 /// The default output device off Windows, through cpal ([`mix_of`], [`open_as`], [`refused`],
 /// [`period`], [`Watch`] and [`react`] decide; this only asks the system and hands over).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "horizon")))]
 mod device {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};

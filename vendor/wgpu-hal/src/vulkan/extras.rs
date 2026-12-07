@@ -62,10 +62,19 @@ impl Features {
         let dynamic_rendering = vulkan_1_3
             && dynamic_rendering.dynamic_rendering == vk::TRUE
             && !switched_off("NV_WGPU_DYNAMIC_RENDERING");
+        // The Switch (Mesa's NVK for Horizon): off unless `NV_WGPU_LIBRARIES=on`. Its linked
+        // pipelines ran without an error and drew nothing: the console showed black frames, clears
+        // reached the screen and every draw (the game's, the loading screen's) did not; made whole
+        // they drew.
+        let libraries_wanted = if cfg!(target_os = "horizon") {
+            switched_on("NV_WGPU_LIBRARIES")
+        } else {
+            !switched_off("NV_WGPU_LIBRARIES")
+        };
         let pipeline_library = dynamic_rendering
             && library_extensions
             && library.graphics_pipeline_library == vk::TRUE
-            && !switched_off("NV_WGPU_LIBRARIES");
+            && libraries_wanted;
         Self {
             caps: Caps {
                 dynamic_rendering,
@@ -115,6 +124,17 @@ impl Features {
 /// whole.
 fn switched_off(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0"))
+}
+
+/// A switch set to `on` (or `1`): ours where it is off by default (pipeline libraries on the Switch).
+#[cfg(target_os = "horizon")]
+fn switched_on(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "1"))
+}
+
+#[cfg(not(target_os = "horizon"))]
+fn switched_on(_name: &str) -> bool {
+    false
 }
 
 /// What our additions use on a device: a field of the backend's private capabilities.

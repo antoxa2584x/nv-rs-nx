@@ -1842,7 +1842,7 @@ fn block_check_from_env() -> Option<(bool, bool, bool)> {
 /// false. Through the C library's `clock_gettime`, declared here as `mem.rs` declares `mmap`
 /// (no `libc` dependency); `timespec` is two 64-bit words on these 64-bit systems. The test
 /// `the_real_clock_starts_at_the_machines_uptime` holds it against the system's own uptime.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "horizon")))]
 fn host_tick_count() -> u32 {
     #[repr(C)]
     struct Timespec {
@@ -1873,6 +1873,20 @@ fn host_tick_count() -> u32 {
         std::io::Error::last_os_error()
     );
     tick_count_of(now.sec, now.nsec)
+}
+
+/// [`host_tick_count`] on the Switch (Horizon, libnx): the system tick, which counts at 19.2 MHz
+/// from the console's start and goes on in sleep mode. libnx's own call, not `clock_gettime`
+/// (newlib's `clockid_t` is a 64-bit word there, not the `i32` declared above).
+#[cfg(target_os = "horizon")]
+fn host_tick_count() -> u32 {
+    extern "C" {
+        fn svcGetSystemTick() -> u64;
+    }
+    const HZ: u64 = 19_200_000;
+    // SAFETY: reads the system tick register; no arguments, no effects.
+    let ticks = unsafe { svcGetSystemTick() };
+    tick_count_of((ticks / HZ) as i64, ((ticks % HZ) * 1_000_000_000 / HZ) as i64)
 }
 
 /// The tick count of an uptime of `sec` seconds and `nsec` nanoseconds: whole milliseconds,

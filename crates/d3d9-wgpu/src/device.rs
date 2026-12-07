@@ -1489,7 +1489,7 @@ pub struct Device {
     sampler_keys: Vec<SamplerKey>,
     sampler_ids: Map<SamplerKey, u32>,
     groups: Map<GroupKey, wgpu::BindGroup>,
-    blit: Map<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    blit: Map<(wgpu::TextureFormat, bool, bool), wgpu::RenderPipeline>,
     blit_layout: Option<wgpu::BindGroupLayout>,
     /// The game's brightness ([`crate::ramp`]): its last gamma ramp as the copy into the window's
     /// frame reads it, `None` while none was set or the last changes no level; that copy's
@@ -7969,10 +7969,13 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
 
     // Copies.
 
-    /// The copy pipeline into `format` (`opaque`: a target without alpha, whose alpha stays 1).
+    /// The copy pipeline into `format` (`opaque`: a target without alpha, whose alpha stays 1;
+    /// `screen`: the window's frame, given alpha 1, as Direct3D 9's Present shows no alpha. The
+    /// back buffer's own alpha is what its clears and alpha-masked draws left, often 0: the
+    /// Switch's compositor blends the screen's layer by it, and showed such frames black).
     fn blit_pipeline(
         &mut self,
-        (format, opaque): (wgpu::TextureFormat, bool),
+        (format, opaque, screen): (wgpu::TextureFormat, bool, bool),
     ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
         let layout = self
             .blit_layout
@@ -8013,7 +8016,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                     })
             })
             .clone();
-        if let Some(p) = self.blit.get(&(format, opaque)) {
+        if let Some(p) = self.blit.get(&(format, opaque, screen)) {
             return (p.clone(), layout);
         }
         let module = self
@@ -8045,7 +8048,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs"),
+                    entry_point: Some(if screen { "fs_screen" } else { "fs" }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -8056,7 +8059,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 multiview_mask: None,
                 cache: None,
             });
-        self.blit.insert((format, opaque), p.clone());
+        self.blit.insert((format, opaque, screen), p.clone());
         (p, layout)
     }
 
@@ -8086,7 +8089,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
         source_size: (u32, u32),
         source_rect: [f32; 4],
         target: &wgpu::TextureView,
-        format: (wgpu::TextureFormat, bool),
+        format: (wgpu::TextureFormat, bool, bool),
         target_rect: [f32; 4],
         linear: bool,
         ramp: Option<&wgpu::Buffer>,
@@ -8278,7 +8281,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
             src_size,
             f(sr),
             &dv,
-            (dst.format.wgpu, dst.format.opaque),
+            (dst.format.wgpu, dst.format.opaque, false),
             f(dr),
             filter >= 2,
             None,
@@ -12123,7 +12126,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
                 size,
                 [0.0, 0.0, size.0 as f32, size.1 as f32],
                 &view,
-                (format, false),
+                (format, false, true),
                 [0.0, 0.0, cw as f32, ch as f32],
                 size != (cw, ch),
                 ramp.as_ref(),
@@ -12816,6 +12819,9 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 }
 @fragment fn fs(v: V) -> @location(0) vec4<f32> {
     return textureSample(t, s, v.uv);
+}
+@fragment fn fs_screen(v: V) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(t, s, v.uv).rgb, 1.0);
 }
 ";
 

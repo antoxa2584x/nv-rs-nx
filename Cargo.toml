@@ -14,6 +14,11 @@ rust-version = "1.75"
 # 30.0.1 and use it in place of the crates.io copy.
 [patch.crates-io]
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# wgpu and wgpu-core 30.0.1 with Vulkan on the Switch too (vendor/README.md).
+wgpu = { path = "vendor/wgpu" }
+wgpu-core = { path = "vendor/wgpu-core" }
+# libc 0.2.191 with the Switch's newlib types (vendor/README.md): unchanged on every other system.
+libc = { path = "vendor/libc" }
 
 # The play-build loop's nv-viewer (`cargo build --profile play`, exe in target/play/): the engine
 # crates and host at opt-level 1 (their time is almost all code generation: engine-fallout (one crate then) 370

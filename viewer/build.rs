@@ -8,10 +8,58 @@
 //!
 //! The linker takes the `.res` as an input. Windows shows the first icon group as the exe's icon,
 //! in Explorer, on the taskbar and in the window's title bar.
+//!
+//! The Switch (target_os = "horizon", switch/README.md): switch/nx_shim.c compiled with devkitA64
+//! and linked as an object, then Mesa's static NVK (the folder holding libvulkan.a, from
+//! `NVRS_SWITCH_NVK_LIB`) and the libraries it needs, before libnx, the target's own last
+//! argument ([`switch`]).
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
+
+/// The Switch's C shim and libraries ([`main`]'s doc).
+fn switch() {
+    let dkp = env::var("DEVKITPRO").unwrap_or_else(|_| "/opt/devkitpro".into());
+    let nvk = env::var("NVRS_SWITCH_NVK_LIB").expect(
+        "NVRS_SWITCH_NVK_LIB: the folder holding Mesa's static NVK libvulkan.a (switch/README.md)",
+    );
+    for name in ["nx_shim", "nx_switch", "nx_screen_test"] {
+        let obj = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join(format!("{name}.o"));
+        let status = Command::new(format!("{dkp}/devkitA64/bin/aarch64-none-elf-gcc"))
+            .args(["-O2", "-fPIE", "-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft"])
+            .args(["-D__SWITCH__", "-Wall", "-fno-omit-frame-pointer"])
+            .arg(format!("-I{dkp}/libnx/include"))
+            // The Vulkan headers beside NVK's libvulkan.a (its install's include folder).
+            .arg(format!("-I{nvk}/../include"))
+            .args(["-c", &format!("../switch/{name}.c"), "-o"])
+            .arg(&obj)
+            .status()
+            .expect("devkitA64's gcc (DEVKITPRO)");
+        assert!(status.success(), "switch/{name}.c did not compile");
+        println!("cargo:rustc-link-arg-bins={}", obj.display());
+    }
+    println!("cargo:rustc-link-arg-bins=-L{nvk}");
+    println!("cargo:rustc-link-arg-bins=-L{dkp}/portlibs/switch/lib");
+    // NVK's shader compiler (NAK) is Rust, and libvulkan.a carries its standard library's
+    // `rust_eh_personality` too: the program's own, which comes first, is kept.
+    println!("cargo:rustc-link-arg-bins=-Wl,--allow-multiple-definition");
+    // A group, as the archives call each other (and libnx).
+    for arg in [
+        "-Wl,--start-group",
+        "-lvulkan",
+        "-lexpat",
+        "-lzstd",
+        "-lz",
+        "-lnx",
+        "-Wl,--end-group",
+        "-lstdc++",
+        "-lm",
+    ] {
+        println!("cargo:rustc-link-arg-bins={arg}");
+    }
+}
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
@@ -50,6 +98,14 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 fn main() {
     println!("cargo:rerun-if-changed=nv-rs.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../switch/nx_shim.c");
+    println!("cargo:rerun-if-changed=../switch/nx_switch.c");
+    println!("cargo:rerun-if-changed=../switch/nx_screen_test.c");
+    println!("cargo:rerun-if-env-changed=NVRS_SWITCH_NVK_LIB");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("horizon") {
+        switch();
+        return;
+    }
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !(windows && msvc) {

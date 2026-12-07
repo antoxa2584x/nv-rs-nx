@@ -2330,6 +2330,10 @@ impl super::Instance {
             if driver.conformance_version.major == 0 {
                 if driver.driver_id == vk::DriverId::MOLTENVK {
                     log::debug!("Adapter is not Vulkan compliant, but is MoltenVK, continuing");
+                } else if cfg!(target_os = "horizon") {
+                    // nv-rs: the Switch's only Vulkan is Mesa's NVK, which reports no conformance
+                    // there; hiding it would leave nothing to draw with.
+                    log::debug!("Adapter is not Vulkan compliant, but is the Switch's NVK, continuing");
                 } else if self
                     .shared
                     .flags
