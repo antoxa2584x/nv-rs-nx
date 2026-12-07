@@ -14189,14 +14189,31 @@ struct Finisher {
 
 impl Finisher {
     /// Two threads where the machine has six or more logical processors, one with four or five,
-    /// none below (the encoders are then finished at the submit, as before).
+    /// none below (the encoders are then finished at the submit, as before). The Switch (three
+    /// cores for an application) takes one: without it the render thread finished every encoder,
+    /// wrote the batches, submitted and presented itself, the queue thread ([`Submitter`]) coming
+    /// only with a finisher. `NV_WGPU_FINISH_THREADS` (0 to 4) sets the count on any machine.
     fn for_this_machine() -> Option<Finisher> {
         let n = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let threads = match n {
-            6.. => 2,
-            4..=5 => 1,
-            _ => 0,
+        let asked = std::env::var("NV_WGPU_FINISH_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok());
+        let threads = match (asked, n) {
+            (Some(asked), _) => asked.min(4),
+            (None, _) if cfg!(target_os = "horizon") => 1,
+            (None, 6..) => 2,
+            (None, 4..=5) => 1,
+            (None, _) => 0,
         };
+        eprintln!(
+            "NV_D3D9 wgpu: {threads} thread(s) finishing the render thread's encoders, {} \
+             (NV_WGPU_FINISH_THREADS)",
+            if threads > 0 {
+                "a queue thread submitting and presenting"
+            } else {
+                "none: the render thread finishes, submits and presents"
+            }
+        );
         (threads > 0).then(|| Finisher::new(threads))
     }
 
