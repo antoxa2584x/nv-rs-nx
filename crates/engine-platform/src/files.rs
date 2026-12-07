@@ -2342,9 +2342,13 @@ fn find_first_wild(e: &mut Engine, text: &[u8], data: Ptr) -> u32 {
     let made_here = state!(e).disk.directories.contains(&folder);
     #[cfg(windows)]
     let listed = listing(&real, pattern, &shown);
-    // Off Windows every folder the game's folder is here (names that differ only in case).
+    // Off Windows every folder the game's folder is here (names that differ only in case), listed
+    // with the kernel lock given back: the host only, and a folder's listing on a slow card (the
+    // Switch's SD card) held every other thread's platform calls (main's 15 to 20 ms a frame).
     #[cfg(not(windows))]
-    let listed = listing_of(&real_folders(directory), pattern, &shown);
+    let listed = engine_core::real_threads::without_kernel_lock_if_outermost(e, || {
+        listing_of(&real_folders(directory), pattern, &shown)
+    });
     let players = match listed {
         Ok(found) => found,
         Err(_) if made_here => vec![],
