@@ -619,8 +619,67 @@ pub fn render_standard(e: &mut Engine, pass: Ptr<RenderPass>, first: u32, second
             after_begin,
         );
         crate::draw::keep::draw(e, (geometry.addr(), pass_type, shader, state, order), rest);
+    } else if setup_time::on() {
+        let keepable = after_begin != 0 && keepable(e, pass_type, geometry.addr(), shader);
+        let started = std::time::Instant::now();
+        rest(e);
+        setup_time::note(keepable, started.elapsed());
     } else {
         rest(e);
+    }
+}
+
+/// `NV_SETUP_TIME=1` (a measuring aid, not exe behaviour; port-added): the time [`render_standard`]'s set-ups
+/// and draw take with the kept records off, split by whether the draw is one they could take ([`keepable`]),
+/// one line every five seconds: how much of a frame the records could save before they are built for a
+/// renderer they do not run with yet (native drawing).
+mod setup_time {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    pub(super) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("NV_SETUP_TIME").is_ok_and(|v| v.trim() == "1"))
+    }
+
+    thread_local! {
+        /// Since the last line: when it started, the keepable draws and their time, the others and theirs.
+        static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+        static KEEPABLE: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+        static OTHER: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    }
+
+    pub(super) fn note(keepable: bool, took: Duration) {
+        let cell = if keepable { &KEEPABLE } else { &OTHER };
+        cell.with(|c| {
+            let (n, t) = c.get();
+            c.set((n + 1, t + took));
+        });
+        let now = Instant::now();
+        let since = SINCE.with(|s| {
+            let since = s.get().unwrap_or(now);
+            s.set(Some(since));
+            since
+        });
+        let elapsed = now - since;
+        if elapsed < Duration::from_secs(5) {
+            return;
+        }
+        let (kn, kt) = KEEPABLE.with(|c| c.replace((0, Duration::ZERO)));
+        let (on, ot) = OTHER.with(|c| c.replace((0, Duration::ZERO)));
+        SINCE.with(|s| s.set(Some(now)));
+        let ms_a_second = |t: Duration| t.as_secs_f64() * 1e3 / elapsed.as_secs_f64();
+        let us_each = |t: Duration, n: u64| t.as_secs_f64() * 1e6 / n.max(1) as f64;
+        eprintln!(
+            "NV_SETUP_TIME: the standard draws' set-ups and draw: keepable {kn} ({:.1} ms a second, {:.1} us \
+             each), others {on} ({:.1} ms a second, {:.1} us each), over {:.1} s",
+            ms_a_second(kt),
+            us_each(kt, kn),
+            ms_a_second(ot),
+            us_each(ot, on),
+            elapsed.as_secs_f64()
+        );
     }
 }
 

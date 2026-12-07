@@ -50,8 +50,13 @@
 //! and the game's code locks, unlocks and describes them ([`lock`], [`unlock`], [`buffer_desc`])
 //! through the layer.
 //!
-//! Never with the kept draw records (`NV_DRAW_ITEMS` on or `check`) or the drawing thread
-//! (`NV_DRAW_THREAD`): both keep state of their own around the same calls. The platform layer also
+//! Never with the kept draw records' check (`NV_DRAW_ITEMS=check`: its old form and items are
+//! Direct3D 9 commands it compares, and it records the stream) or the drawing thread
+//! (`NV_DRAW_THREAD`): both keep state of their own around the same calls. With the records on
+//! (`NV_DRAW_ITEMS=1`) a section takes them as the game's side keeps them: the platform layer holds
+//! no draw's commands in a section (`d3d9items`), so a record has no backend copy and its replay's
+//! calls come into the section as the set-up's would (port-added, 2026-12-07: the records skip the
+//! set-ups, the sections the per-call commands). The platform layer also
 //! refuses a section (its `open` answers false) unless wgpu alone draws (not `NV_D3D9=real`, the
 //! `real,wgpu` tee, or Windows' fallback to the real Direct3D 9), and while `NV_D3D9_RECORD`
 //! records the stream (its tools read Direct3D 9 commands, not packets).
@@ -452,7 +457,7 @@ pub fn resources_for_tests(on: Option<bool>) {
 
 /// Whether this run makes the game's shaders, vertex declarations and vertex and index buffers
 /// natively ([`Resources`]): `NV_NATIVE_DRAW` wants it ([`wanted`], off unless turned on), the
-/// kept draw records are off, the drawing thread is off and the platform layer agrees
+/// kept draw records' check is off, the drawing thread is off and the platform layer agrees
 /// ([`Resources::on`]: wgpu alone draws). Asked at each creation: the game's shader package at
 /// start, a declaration when a geometry's layout changes, and the geometry manager's buffers
 /// (about 11,000 on the whole mods route).
@@ -462,7 +467,7 @@ pub fn resources_on(e: &Engine) -> bool {
         n => n == 2,
     };
     wanted
-        && crate::draw_items::mode() == crate::draw_items::Mode::Off
+        && crate::draw_items::mode() != crate::draw_items::Mode::Check
         // Never with the drawing thread, as the sections (REVIEW-1303 nit 3).
         && !crate::draw_thread::is_on(e)
         && HOOKS.get().is_some_and(|h| (h.resources.on)(e))
@@ -950,7 +955,7 @@ pub fn wanted_for_tests(on: Option<bool>) {
 /// Whether the run wants native sections and resources (`NV_NATIVE_DRAW`, read once): off unless
 /// `NV_NATIVE_DRAW` is one of [`ON_WORDS`] ([`parse`]; off by default since 2026-12-05). Where they
 /// are taken is the platform layer's to say (wgpu alone drawing, the stream not recorded) and the
-/// drawing thread's and the kept draw records' (never with either).
+/// drawing thread's and the kept draw records' check (never with either).
 pub fn wanted() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(on) = WANTED_FOR_TESTS.with(Cell::get) {
@@ -1028,7 +1033,8 @@ impl Section {
     }
 
     /// Opens a section of a world-draw half on this thread whatever `NV_NATIVE_DRAW` says (the
-    /// platform layer's tests), unless the kept draw records are on or the platform layer refuses.
+    /// platform layer's tests), unless the kept draw records' check runs or the platform layer
+    /// refuses.
     #[cold]
     #[inline(never)]
     pub fn open(e: &mut Engine) -> Section {
@@ -1039,7 +1045,7 @@ impl Section {
     #[cold]
     #[inline(never)]
     pub fn open_as(e: &mut Engine, pass: Pass) -> Section {
-        if crate::draw_items::mode() != crate::draw_items::Mode::Off {
+        if crate::draw_items::mode() == crate::draw_items::Mode::Check {
             return Section(0);
         }
         let Some(h) = HOOKS.get() else {

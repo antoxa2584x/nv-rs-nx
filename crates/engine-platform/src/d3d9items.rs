@@ -93,7 +93,15 @@ fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
 }
 
+/// In a native section (`engine_core::native_draw`) nothing is held: the draw's calls go into the section, not the
+/// sink, so [`end`] answers `Plain`, the record keeps no backend copy and its replays make their calls into the
+/// section as the set-up's were made (the records still skip the set-ups).
 fn begin(e: &mut Engine, ask: Ask) {
+    if engine_core::native_draw::in_section() {
+        HELD.with(|h| *h.borrow_mut() = None);
+        HOLDING.with(|h| h.set(false));
+        return;
+    }
     let device = device_now(e);
     let (cmds, registers) = SPARE.with(|s| s.borrow_mut().take()).unwrap_or_default();
     HELD.with(|h| {
