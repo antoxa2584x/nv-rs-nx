@@ -63,6 +63,11 @@ sdmc:/switch/nv-rs/nv-rs.nro
 sdmc:/switch/FalloutNV/           your installation: the folder holding Data and FalloutNV.exe 1.4.0.525
 ```
 
+A HOME menu icon instead of step 3: the releases' forwarder (`nv-rs-*-forwarder-019aebcde7c20000.nsp`),
+installed as any homebrew NSP is (DBI, Goldleaf or Tinfoil, with signature patches), starts
+`sdmc:/switch/nv-rs/nv-rs.nro` as a full application without title takeover. The NRO still goes
+where step 2 puts it.
+
 The first start makes the shader cache (`machine/wgpu-cache`): the loading screens and the first
 minutes take longer, and a few hitches show while new shaders are first met; later starts read it.
 The main menu has no Quit on the Switch: close the game from the HOME menu (save first).
