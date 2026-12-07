@@ -115,7 +115,73 @@ static void *nx_thread_entry(void *p) {
 
 int __real_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
 
+// Detached threads (pthread_detach: Rust's std on every JoinHandle dropped). newlib forwards the
+// detach to __syscall_thread_detach, which libnx does not have: the detach failed (ENOTSUP) and each
+// detached thread that ended kept its kernel thread, its stack (2 MiB, Rust's default) and libnx's
+// record of it for ever. Every sound stream starts a decoder thread (vorbisfile.rs), so after a few
+// minutes of play (voices, music) threadCreate refused and the next stream stopped the game (ENOMEM).
+// A thread cannot free the stack it runs on, so a detached thread still running waits in this list:
+// each detach and each new thread closes those that have ended since, as pthread_join would.
+// libnx's record of a pthread (newlib.c): its Thread, then the start routine's answer.
+struct __pthread_t {
+    Thread thr;
+    void *rc;
+};
+extern void __libnx_free(void *p);
+
+struct nx_detached {
+    struct __pthread_t *thread;
+    struct nx_detached *next;
+};
+static Mutex nx_detached_lock;
+static struct nx_detached *nx_detached;
+
+static bool nx_thread_ended(struct __pthread_t *t) {
+    return R_SUCCEEDED(svcWaitSynchronizationSingle(t->thr.handle, 0));
+}
+
+static void nx_thread_free(struct __pthread_t *t) {
+    threadClose(&t->thr);
+    __libnx_free(t);
+}
+
+// Closes the detached threads that have ended.
+static void nx_reap_detached(void) {
+    mutexLock(&nx_detached_lock);
+    for (struct nx_detached **at = &nx_detached; *at;) {
+        struct nx_detached *d = *at;
+        if (nx_thread_ended(d->thread)) {
+            *at = d->next;
+            nx_thread_free(d->thread);
+            free(d);
+        } else {
+            at = &d->next;
+        }
+    }
+    mutexUnlock(&nx_detached_lock);
+}
+
+int __syscall_thread_detach(struct __pthread_t *t) {
+    if (!t)
+        return EINVAL;
+    nx_reap_detached();
+    if (nx_thread_ended(t)) {
+        nx_thread_free(t);
+        return 0;
+    }
+    struct nx_detached *d = malloc(sizeof *d);
+    if (!d)
+        return ENOMEM;
+    d->thread = t;
+    mutexLock(&nx_detached_lock);
+    d->next = nx_detached;
+    nx_detached = d;
+    mutexUnlock(&nx_detached_lock);
+    return 0;
+}
+
 int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*start)(void *), void *arg) {
+    nx_reap_detached();
     struct nx_start *s = malloc(sizeof *s);
     if (!s)
         return EAGAIN;

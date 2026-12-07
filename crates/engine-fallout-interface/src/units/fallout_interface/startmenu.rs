@@ -1507,6 +1507,21 @@ pub fn fn_007cc6d0(_e: &mut Engine) -> u32 {
     HELP_MENU_CLASS
 }
 
+/// On the Switch (port-added): a console game is not quit from its menus (the Home button closes
+/// it), so the main menu has no Quit ([`OPTION_ROWS`]' `007d0a10`, modes 1 and 2: kept in the
+/// pause menu, where it leads to Main Menu) and the pause menu's question offers no quitting the
+/// game (`007d0bf0`: kept only in the main menu's question, which nothing opens now).
+fn switch_modes(choose: u32, modes: u32) -> u32 {
+    if !cfg!(target_os = "horizon") {
+        return modes;
+    }
+    match choose {
+        0x007d_0a10 => modes & !1,
+        0x007d_0bf0 => modes & !0x2000,
+        _ => modes,
+    }
+}
+
 // Translated from 007cc6e0 (decompiled, FalloutNV.exe 1.4.0.525)
 // Translation incomplete: 007cc6e0 - the C++ exception frame (FS:[0], one unwind state per option) and the /GS cookie are not translated; the 0x10/0x30-byte blocks are not freed if a constructor throws
 /// `StartMenu::CreateMenuElements` (Ghidra name): when the first string
@@ -1526,6 +1541,7 @@ pub fn start_menu_create_menu_elements(e: &mut Engine) {
     }
     fn_007ce6b0(e);
     for (text_setting, choose, modes) in OPTION_ROWS {
+        let modes = switch_modes(choose, modes);
         let block = e.call(OPERATOR_NEW, &args![0x10u32]).u32();
         let option = if block == 0 {
             0

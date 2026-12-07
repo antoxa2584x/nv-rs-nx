@@ -519,8 +519,12 @@ __attribute__((noinline)) void nx_log_backtrace(void) {
 
 // ---------------------------------------------------------------------------------------------
 
+// nx_pad.c: no rumble left running.
+extern void nx_pad_stop(void);
+
 static void at_exit(void) {
     status_end();
+    nx_pad_stop();
     clocks_stop();
 }
 

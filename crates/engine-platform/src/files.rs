@@ -1463,85 +1463,152 @@ pub fn find_first_file_a(e: &mut Engine, name: Ptr, data: Ptr) -> u32 {
     if state!(e).disk.deleted.contains(&k) {
         return fail(e, ERROR_FILE_NOT_FOUND);
     }
-    let real = real_path(&path);
+    // Off Windows the host's answer is worked out with the kernel lock given back: it reaches no
+    // platform state and no game memory, and finding a name's case on a slow card (the Switch's
+    // SD card) held every other thread's platform calls, main's 7 to 17 ms a frame outdoors
+    // behind the sound thread's searches.
+    #[cfg(not(windows))]
+    {
+        let looked = engine_core::real_threads::without_kernel_lock_if_outermost(e, || {
+            look_up_off_windows(&path)
+        });
+        let (meta, stored, link_to_folder) = match looked {
+            LookedUp::Fail(code) => return fail(e, code),
+            LookedUp::Trailing => {
+                panic!("FindFirstFileA(\"{shown}\"): a trailing separator is not provided")
+            }
+            LookedUp::Found {
+                meta,
+                stored,
+                link_to_folder,
+            } => (meta, stored, link_to_folder),
+        };
+        if let Err(code) = write_find_data(e, data, &meta, &stored, &shown) {
+            return fail(e, code);
+        }
+        if link_to_folder {
+            mark_link_to_folder(e, data);
+        }
+        e.kernel
+            .insert(KernelObject::FindFile(Opaque::new(Search::default())))
+    }
+    #[cfg(windows)]
+    {
+        let real = real_path(&path);
+        let trailing = path.ends_with(b"\\") || path.ends_with(b"/");
+        // The entry's own metadata: a link whose target is gone is still an entry of its folder.
+        let own = std::fs::symlink_metadata(&real);
+        match std::fs::metadata(&real) {
+            Ok(meta) if trailing && meta.is_dir() => return fail(e, ERROR_FILE_NOT_FOUND),
+            Ok(_) if trailing => {
+                panic!("FindFirstFileA(\"{shown}\"): a trailing separator is not provided")
+            }
+            Ok(_) => {}
+            Err(_) if trailing => {
+                panic!("FindFirstFileA(\"{shown}\"): a trailing separator is not provided")
+            }
+            Err(_) if own.is_ok() => {}
+            Err(_) => {
+                let parent_exists = real.parent().is_some_and(|p| p.is_dir());
+                return fail(
+                    e,
+                    if parent_exists {
+                        ERROR_FILE_NOT_FOUND
+                    } else {
+                        ERROR_PATH_NOT_FOUND
+                    },
+                );
+            }
+        }
+        // On Windows the host's own search of the name describes the entry itself (a link with
+        // its own attributes and reparse tag, the name in the ANSI code page); the 8.3 name is
+        // left empty, as documented above.
+        if let Some(mut entry) = host_search(&real, &shown)
+            .ok()
+            .and_then(|found| found.into_iter().next())
+        {
+            entry.short = String::new();
+            if let Err(code) = write_host_entry(e, data, &entry) {
+                return fail(e, code);
+            }
+            return e
+                .kernel
+                .insert(KernelObject::FindFile(Opaque::new(Search::default())));
+        }
+        let Ok(meta) = own else {
+            return fail(e, ERROR_FILE_NOT_FOUND);
+        };
+        let wanted = real.file_name().map(host_name_text).unwrap_or_default();
+        let stored = real
+            .parent()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .and_then(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| host_name_text(&entry.file_name()))
+                    .find(|n| n.eq_ignore_ascii_case(&wanted))
+            })
+            .unwrap_or(wanted);
+        if let Err(code) = write_find_data(e, data, &meta, &stored, &shown) {
+            return fail(e, code);
+        }
+        e.kernel
+            .insert(KernelObject::FindFile(Opaque::new(Search::default())))
+    }
+}
+
+/// What [`find_first_file_a`] finds off Windows for a name with no wildcards.
+#[cfg(not(windows))]
+enum LookedUp {
+    /// Nothing there: `ERROR_FILE_NOT_FOUND`, or `ERROR_PATH_NOT_FOUND` when the folder is missing too.
+    Fail(u32),
+    /// A trailing separator on a name that is not a folder (not provided: the run stops).
+    Trailing,
+    /// The entry: its metadata, its name as its folder holds it, and whether it is a link to a folder.
+    Found {
+        meta: std::fs::Metadata,
+        stored: String,
+        link_to_folder: bool,
+    },
+}
+
+/// [`find_first_file_a`]'s host side off Windows for the full path `path`: the host only, no
+/// platform state and no game memory (it runs with the kernel lock given back).
+#[cfg(not(windows))]
+fn look_up_off_windows(path: &[u8]) -> LookedUp {
+    let real = real_path(path);
     let trailing = path.ends_with(b"\\") || path.ends_with(b"/");
     // The entry's own metadata: a link whose target is gone is still an entry of its folder.
     let own = std::fs::symlink_metadata(&real);
     match std::fs::metadata(&real) {
-        Ok(meta) if trailing && meta.is_dir() => return fail(e, ERROR_FILE_NOT_FOUND),
-        Ok(_) if trailing => {
-            panic!("FindFirstFileA(\"{shown}\"): a trailing separator is not provided")
-        }
+        Ok(meta) if trailing && meta.is_dir() => return LookedUp::Fail(ERROR_FILE_NOT_FOUND),
+        Ok(_) | Err(_) if trailing => return LookedUp::Trailing,
         Ok(_) => {}
-        Err(_) if trailing => {
-            panic!("FindFirstFileA(\"{shown}\"): a trailing separator is not provided")
-        }
         Err(_) if own.is_ok() => {}
         Err(_) => {
             let parent_exists = real.parent().is_some_and(|p| p.is_dir());
-            return fail(
-                e,
-                if parent_exists {
-                    ERROR_FILE_NOT_FOUND
-                } else {
-                    ERROR_PATH_NOT_FOUND
-                },
-            );
+            return LookedUp::Fail(if parent_exists {
+                ERROR_FILE_NOT_FOUND
+            } else {
+                ERROR_PATH_NOT_FOUND
+            });
         }
     }
-    // On Windows the host's own search of the name describes the entry itself (a link with its
-    // own attributes and reparse tag, the name in the ANSI code page); the 8.3 name is left
-    // empty, as documented above.
-    #[cfg(windows)]
-    if let Some(mut entry) = host_search(&real, &shown)
-        .ok()
-        .and_then(|found| found.into_iter().next())
-    {
-        entry.short = String::new();
-        if let Err(code) = write_host_entry(e, data, &entry) {
-            return fail(e, code);
-        }
-        return e
-            .kernel
-            .insert(KernelObject::FindFile(Opaque::new(Search::default())));
-    }
-    // Off Windows a link by what it links to, one whose target is gone not found ([`followed`],
-    // as Wine).
-    #[cfg(not(windows))]
-    let (own, link_to_folder) = match followed(&real) {
-        Ok((meta, folder)) => (Ok(meta), folder),
-        Err(err) => (Err(err), false),
-    };
-    let Ok(meta) = own else {
-        return fail(e, ERROR_FILE_NOT_FOUND);
+    // A link by what it links to, one whose target is gone not found ([`followed`], as Wine).
+    let Ok((meta, link_to_folder)) = followed(&real) else {
+        return LookedUp::Fail(ERROR_FILE_NOT_FOUND);
     };
     let wanted = real.file_name().map(host_name_text).unwrap_or_default();
-    // Off Windows the name as its folder holds it, by the rule the open took it with
+    // The name as its folder holds it, by the rule the open took it with
     // (`host_paths::stored_name`): with two names that differ only in case, the open's one.
-    #[cfg(not(windows))]
     let stored = super::host_paths::stored_name(&real)
         .map(|name| host_name_text(std::ffi::OsStr::new(&name)))
         .unwrap_or(wanted);
-    #[cfg(windows)]
-    let stored = real
-        .parent()
-        .and_then(|p| std::fs::read_dir(p).ok())
-        .and_then(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| host_name_text(&entry.file_name()))
-                .find(|n| n.eq_ignore_ascii_case(&wanted))
-        })
-        .unwrap_or(wanted);
-    if let Err(code) = write_find_data(e, data, &meta, &stored, &shown) {
-        return fail(e, code);
+    LookedUp::Found {
+        meta,
+        stored,
+        link_to_folder,
     }
-    #[cfg(not(windows))]
-    if link_to_folder {
-        mark_link_to_folder(e, data);
-    }
-    e.kernel
-        .insert(KernelObject::FindFile(Opaque::new(Search::default())))
 }
 
 /// The UTF-16 units of a host name.

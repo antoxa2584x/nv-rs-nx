@@ -39,6 +39,7 @@ pub mod evdev;
 pub mod hid;
 #[cfg(windows)]
 mod hid_win;
+pub mod horizon;
 pub mod layout;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -177,7 +178,13 @@ pub fn use_system_pads(e: &mut Engine) -> String {
          own Controls settings turn the pad and its vibration off)"
             .to_string()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "horizon")]
+    {
+        let (pad, line) = horizon::start();
+        install_lists(e, vec![Box::new(pad)]);
+        line
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "horizon")))]
     {
         set_source(e, None);
         "nv-rs: game pads: not read on this system yet (keyboard and mouse)".to_string()

@@ -46,6 +46,7 @@ pub mod save_out;
 pub mod scene_light;
 #[cfg(test)]
 mod start_up_tests;
+pub mod switch_keyboard;
 pub mod topic_index;
 pub mod uncap;
 
@@ -239,6 +240,16 @@ impl Host {
             engine_platform::xinput::use_system_pads,
         ) {
             eprintln!("{line}");
+        }
+        // The Switch has no keyboard: the system's comes up where the game asks for text
+        // (`switch_keyboard`), with the pads, so never in a repeatable run.
+        #[cfg(target_os = "horizon")]
+        if system_pads_wanted(repeatable.is_some()) {
+            switch_keyboard::install(&mut engine);
+            eprintln!(
+                "nv-rs: the Switch's keyboard for the game's text box and its console (Minus with \
+                 the right stick's click opens the console)"
+            );
         }
         // Windows' pointer speed, which the game's menu cursor follows (it reads it at its input
         // start): the player's own on Windows, only read; off Windows, and in a repeatable run (a
@@ -531,8 +542,7 @@ fn first_starts(x86_64: bool) -> String {
     } else if cfg!(target_os = "horizon") {
         format!(
             "{FIRST_STARTS} On the Switch: an experimental homebrew build (switch/README.md); \
-             maths differs from a PC's in the last bits in a few functions; no controllers or \
-             sound yet."
+             maths differs from a PC's in the last bits in a few functions."
         )
     } else {
         format!(

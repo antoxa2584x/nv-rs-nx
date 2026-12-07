@@ -14,8 +14,9 @@ takeover. Your own copy of the game is needed, as on every system ([LEGAL.md](..
 | ✅ | The game's clock | the system tick (`crates/engine-core/src/engine.rs`) |
 | ✅ | The window | the screen, libnx's default window, 1280x720 (`crates/engine-platform/src/d3d9real/nx_window.rs`) |
 | ✅ | Drawing | wgpu's Vulkan on NVK through `VK_NN_vi_surface` (vendor/wgpu-hal): the loading screen and the main menu at 60 fps on a console. Render pipelines are made whole: NVK's pipeline libraries drew nothing there (`NV_WGPU_LIBRARIES=on` in env.txt tries them). `NVRS_SWITCH_SCREEN_TEST=1` shows a screen test before the game (`switch/nx_screen_test.c`, `crates/d3d9-wgpu/src/screen_test.rs`) |
-| ⬜ | Controllers | not yet (the XInput layer, from libnx's pad) |
-| ⬜ | Sound | not yet: the game runs as on a machine with no speakers |
+| 🟨 | Controllers | handheld, or player 1's Pro Controller or pair of Joy-Con, as the game's Xbox pad (`crates/engine-platform/src/xinput/horizon.rs`, `switch/nx_pad.c`), with HD rumble; not yet tried on a console |
+| 🟨 | Typing | the system's keyboard comes up where the game asks for text: the name at Doc Mitchell's, mods' text boxes, the console (`crates/host/src/switch_keyboard.rs`); not yet tried on a console |
+| 🟨 | Sound | the game's mixer into libnx's audout, 48 kHz stereo (`crates/ds-mix/src/sound_out.rs`, `switch/nx_audio.c`); not yet tried on a console |
 | ✅ | Clocks and the log for console tests | the docked rates in both modes by default, kept and given back (`nx_switch.c`); system, status every 10 s, crash and panic backtraces |
 | ⬜ | Memory and speed on a console | not measured |
 
@@ -68,6 +69,16 @@ and works as a shell's environment does elsewhere: any `NV_` switch (`crates/hos
 | `NVRS_SWITCH_CPU_MHZ`, `NVRS_SWITCH_GPU_MHZ`, `NVRS_SWITCH_MEM_MHZ` | | other rates: the closest the hardware lists, never above (at most 1785 / 921.6 / 1600) |
 | `NVRS_SWITCH_CLOCK_FORCE` | `0` | `1`: set the clocks even with sys-clk or Horizon OC running (otherwise their profile decides) |
 | `NVRS_SWITCH_STATUS_SECONDS` | `10` | the log's status line every so many seconds (`0`: none) |
+| `NVRS_SWITCH_BUTTONS` | letters | the face buttons by their letters (A confirms, B backs out); `position`: by position, as an Xbox pad's (B, the bottom one, confirms) |
+
+### Controls
+
+The game plays as with an Xbox pad, the face buttons by their letters: A is the pad's A, B its B,
+X its X, Y its Y (the game's on-screen buttons are the Xbox pad's letters); L and R the shoulder
+buttons, ZL and ZR the triggers, Minus Back, Plus Start. **Minus held and the right stick clicked** opens and closes the console. Where the game asks
+for text (the character's name, a mod's text box, a console command) the system's keyboard comes
+up; closing it with B leaves the text box to the pad, and Y brings the keyboard back (in the
+console too, where B on the keyboard closes the console).
 
 The clocks (`nx_switch.c`, ported from the FH2 and FlatOut 2 ports) are put back after the system
 resets them (dock, undock, sleep, HOME), never lower a rate something else raised, are given up to

@@ -13,7 +13,8 @@
 //! - The program's main thread runs libnx's applet loop ([`run_on_main_thread`]), so that the
 //!   HOME menu and the system's request to close reach the program: closing ends the run as the
 //!   window's close button does elsewhere ([`super::window_closed`]).
-//! - No keyboard or mouse yet: the controllers come through the XInput layer (not done yet).
+//! - No keyboard or mouse: the controllers come through the XInput layer (`xinput/horizon.rs`), and
+//!   the system's keyboard where the game asks for text (the host's `switch_keyboard`).
 
 use super::*;
 use raw_window_handle::{

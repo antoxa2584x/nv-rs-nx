@@ -750,7 +750,10 @@ pub fn fn_00e68870(e: &mut Engine, this: Ptr<NiDX9SourceTextureData>, pixel_data
 /// there are no more than that): each dropped level moves the data on by its block bytes and
 /// halves the sides; then a new buffer (`MemoryManager::Allocate`) gets the 0x80-byte header with
 /// the new sides, level count and linear size, and the remaining data, and the old buffer is
-/// freed (`Deallocate`). Note that the size passed on is still the file's. Then
+/// freed (`Deallocate`). The exe passes on the file's size still, past the new buffer's end: the
+/// DLL reads only what the header names, but the platform's D3DX reads the size it is given, and a
+/// texture with dropped levels (Medium or Low textures, `iTexMipMapSkip`) read past the buffer into
+/// memory not mapped (the Switch's run stopped there). Port fix: the new buffer's own size. Then
 /// `D3DXCreateTextureFromFileInMemory`, `...CubeTexture...` or `...VolumeTexture...` by resource
 /// type (any other is `D3DERR_INVALIDCALL`); the buffer is freed (`00aa10f0`). A failure or no
 /// texture answers false; otherwise the data takes the texture (virtual +0xb0), keeps the
@@ -911,8 +914,8 @@ pub fn fn_00e68a80(
 }
 
 /// The mipmap dropping of [`fn_00e68a80`] for a DXT DDS file (`divisor` 2 for DXT1, else 1):
-/// answers the size the code passes on, which is the file's size again whether or not it
-/// replaced the buffer.
+/// answers the size passed on: the file's when the buffer is kept, the new buffer's when it is
+/// replaced (the exe passes the file's then too, past the new buffer's end: port fix).
 fn dds_drop_levels(
     e: &mut Engine,
     buffer: &mut u32,
@@ -973,6 +976,7 @@ fn dds_drop_levels(
         e.call(MEMCPY, &args![fresh + 0x80, data, bytes.wrapping_sub(0x80)]);
         e.call(MEMORY_MANAGER_DEALLOCATE, &args![MEMORY_MANAGER, *buffer]);
         *buffer = fresh;
+        return bytes;
     }
     size
 }

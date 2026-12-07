@@ -16,6 +16,6 @@ qos = { path = "../qos" }
 # `realtime` would do nothing on Linux as built (no D-Bus/rtkit) and is not used on macOS; the
 # Linux sound thread runs at normal priority (sound_out.rs says why). Linux links ALSA's
 # libasound.so.2 (alsa-sys): the program needs it to start. Windows keeps its own WASAPI arm
-# (no cpal there), and so does the Switch (horizon: no output device yet, sound_out.rs).
+# (no cpal there), and so does the Switch (horizon: libnx's audout, sound_out.rs).
 [target.'cfg(all(not(windows), not(target_os = "horizon")))'.dependencies]
 cpal = "0.18.2"

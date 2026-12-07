@@ -740,9 +740,31 @@ fn input() -> &'static std::sync::Mutex<Input> {
     INPUT.get_or_init(|| std::sync::Mutex::new(Input::default()))
 }
 
-/// The keys the real window holds, by DirectInput key code.
+/// The keys the real window holds, by DirectInput key code, with a key tapped for the game
+/// ([`tap_key`]) while its tap lasts.
 pub fn held_keys() -> [bool; 256] {
-    input().lock().map(|i| i.keys).unwrap_or([false; 256])
+    let mut keys = input().lock().map(|i| i.keys).unwrap_or([false; 256]);
+    if let Ok(tap) = TAPPED.lock() {
+        if let Some((code, until)) = *tap {
+            keys[usize::from(code)] |= std::time::Instant::now() < until;
+        }
+    }
+    keys
+}
+
+/// A key tapped for the game ([`tap_key`]) and until when it is held.
+static TAPPED: std::sync::Mutex<Option<(u8, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// Holds the key `code` (a DirectInput key code) for the game for a moment, a few of its frames,
+/// as a keyboard's quick press: the Switch's console key, which it has no keyboard for
+/// (`xinput/horizon.rs`, the host's `switch_keyboard`).
+pub fn tap_key(code: u8) {
+    if let Ok(mut tap) = TAPPED.lock() {
+        *tap = Some((
+            code,
+            std::time::Instant::now() + std::time::Duration::from_millis(120),
+        ));
+    }
 }
 
 /// The real window's input for this frame: the keys and buttons held, the motion since the last

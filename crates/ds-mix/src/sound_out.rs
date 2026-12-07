@@ -820,19 +820,98 @@ pub fn float_format(rate: u32, layout: Layout) -> [u8; 40] {
     f
 }
 
-/// The Switch (Horizon): no output device yet (libnx's audio renderer is still to come), so the
-/// game runs as on a machine with no speakers: [`device_mix`] answers none and the stream is
-/// refused, which the DirectSound layer already plays on without.
+/// The Switch (Horizon): libnx's audout (switch/nx_audio.c), the system's one output: 48 kHz
+/// stereo of 16-bit samples, whether the sound goes to the console's speakers, headphones or the
+/// television. The stream's thread fills its buffers from the mix ([`period`]) as the system gives
+/// them back. A layout other than stereo is refused ([`Refused::Layout`]), so DirectSound's device
+/// locks to stereo.
 #[cfg(target_os = "horizon")]
 mod device {
     use super::*;
 
-    pub fn mix() -> Option<(u32, Layout)> {
-        None
+    extern "C" {
+        fn nx_audio_open(rate: *mut u32, channels: *mut u32) -> bool;
+        fn nx_audio_next(frames: *mut u32, timeout_ns: u64) -> *mut i16;
+        fn nx_audio_submit();
+        fn nx_audio_close();
+        fn nx_audio_thread_priority();
     }
 
-    pub fn start(_source: Arc<Mutex<dyn Source>>, _want: Option<Layout>) -> Result<Output, Refused> {
-        Err(Refused::NoDevice)
+    /// The system's rate.
+    const RATE: u32 = 48_000;
+    /// How long the thread waits for a buffer back before it looks at its stop again.
+    const WAIT_NS: u64 = 100_000_000;
+
+    pub fn mix() -> Option<(u32, Layout)> {
+        Some((RATE, Layout::STEREO))
+    }
+
+    /// One sample of the mix (-1 to 1) as 16 bits.
+    fn sample(v: f32) -> i16 {
+        (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+    }
+
+    /// Fills and queues the system's buffers from `source` until `stop`, then closes the output.
+    fn run(source: Arc<Mutex<dyn Source>>, rate: u32, stop: &AtomicBool) {
+        let gate = Gate::default();
+        let mut mixed: Vec<f32> = Vec::new();
+        let mut scratch: Vec<f32> = Vec::new();
+        while !stop.load(Ordering::Relaxed) {
+            let mut frames = 0u32;
+            // SAFETY: the output is open on this thread.
+            let buffer = unsafe { nx_audio_next(&mut frames, WAIT_NS) };
+            if buffer.is_null() {
+                continue;
+            }
+            let n = frames as usize * 2;
+            mixed.resize(n, 0.0);
+            let muted = MUTED.load(Ordering::Relaxed);
+            period(&gate, &*source, rate, 2, &mut mixed, 2, &mut scratch, muted);
+            // SAFETY: nx_audio_next's buffer holds `frames` stereo frames.
+            let out = unsafe { std::slice::from_raw_parts_mut(buffer, n) };
+            for (o, &v) in out.iter_mut().zip(&mixed) {
+                *o = sample(v);
+            }
+            // SAFETY: the buffer nx_audio_next gave.
+            unsafe { nx_audio_submit() };
+        }
+        // SAFETY: opened on this thread.
+        unsafe { nx_audio_close() };
+    }
+
+    /// [`super::start`]: the output opened on a thread of its own, which fills it until the
+    /// [`Output`] is dropped.
+    pub fn start(source: Arc<Mutex<dyn Source>>, want: Option<Layout>) -> Result<Output, Refused> {
+        if want.is_some_and(|l| l != Layout::STEREO) {
+            return Err(Refused::Layout);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("nv sound out".into())
+            .spawn(move || {
+                let (mut rate, mut channels) = (0u32, 0u32);
+                // SAFETY: two out-values.
+                if !unsafe { nx_audio_open(&mut rate, &mut channels) } {
+                    let _ = tx.send(Err(Refused::NoDevice));
+                    return;
+                }
+                // SAFETY: the calling thread.
+                unsafe { nx_audio_thread_priority() };
+                eprintln!("sound: the Switch's audio out, {rate} Hz, {channels} channels, 16-bit");
+                let _ = tx.send(Ok(rate));
+                run(source, rate, &flag);
+            })
+            .map_err(|_| Refused::NoDevice)?;
+        let rate = rx.recv().map_err(|_| Refused::NoDevice)??;
+        Ok(Output {
+            stop,
+            lost: Arc::new(AtomicBool::new(false)),
+            thread: Some(thread),
+            rate,
+            layout: Layout::STEREO,
+        })
     }
 }
 
