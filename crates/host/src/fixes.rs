@@ -1308,10 +1308,10 @@ impl Choice {
 /// player's settings and play's defaults, so the frame measured is the one played.
 const MEASURE_PLAY: &str = "NV_MEASURE_PLAY";
 
-/// The test variables that only measure: with [`MEASURE_PLAY`] they make no test.
+/// The test variables that only measure: with [`MEASURE_PLAY`] they make no test. Not the profile
+/// (`NV_PROFILE`, `NV_PROFILE_THREAD_CALLS`): it steps the game's threads, which is no longer the
+/// run played (on the Switch the stepped threads' stacks ran out of memory before the menu).
 const MEASURE_IN_PLAY: &[&str] = &[
-    "NV_PROFILE",
-    "NV_PROFILE_THREAD_CALLS",
     "NV_STAGE_TIME",
     "NV_FRAME_LOG",
     "NV_LOCK_STATS",
@@ -2312,7 +2312,8 @@ mod tests {
             assert_eq!((line, choice.frame_limit), (None, 90), "{name}");
         }
         assert!(note(&[("NV_SETTINGS", "x"), ("NV_SHOT", "x"), (MEASURE_PLAY, "1")]).is_some());
-        assert!(note(&[("NV_SETTINGS", "x"), ("NV_PROFILE", "x"), (MEASURE_PLAY, "0")]).is_some());
+        assert!(note(&[("NV_SETTINGS", "x"), ("NV_STAGE_TIME", "x"), (MEASURE_PLAY, "0")]).is_some());
+        assert!(note(&[("NV_SETTINGS", "x"), ("NV_PROFILE", "x"), (MEASURE_PLAY, "1")]).is_some());
     }
 
     /// Play.exe takes the player options' variables out in play and passes the file's choices on
