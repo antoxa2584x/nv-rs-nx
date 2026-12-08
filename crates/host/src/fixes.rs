@@ -1052,7 +1052,7 @@ impl Choice {
         // real player's) gets the fixes. A test runs the game's threads stepped the same way,
         // unless its NV_THREADS names them, and without the render thread unless its
         // NV_RENDER_THREAD names it.
-        let test = TEST_VARIABLES.iter().any(|name| env(name).is_some()) || !overrides.is_empty();
+        let test = TEST_VARIABLES.iter().any(|name| makes_a_test(name, &env)) || !overrides.is_empty();
         // Only a launcher's play run reads the player's `[nv-rs ...]` keys: every scripted, gated
         // or measured run has pinned defaults and the environment only, so a player's file can
         // never change its result (measure/ini/DESIGN.md).
@@ -1303,6 +1303,27 @@ impl Choice {
     }
 }
 
+/// `NV_MEASURE_PLAY=1` (2026-12-08, for the Switch, where a play run is the only one that draws): the
+/// measuring aids that only read the run ([`MEASURE_IN_PLAY`]) leave a play run a play run, with the
+/// player's settings and play's defaults, so the frame measured is the one played.
+const MEASURE_PLAY: &str = "NV_MEASURE_PLAY";
+
+/// The test variables that only measure: with [`MEASURE_PLAY`] they make no test.
+const MEASURE_IN_PLAY: &[&str] = &[
+    "NV_PROFILE",
+    "NV_PROFILE_THREAD_CALLS",
+    "NV_STAGE_TIME",
+    "NV_FRAME_LOG",
+    "NV_LOCK_STATS",
+];
+
+/// Whether the test variable `name` set in `env` makes the run a test ([`MEASURE_PLAY`]).
+fn makes_a_test(name: &str, env: &impl Fn(&str) -> Option<String>) -> bool {
+    env(name).is_some()
+        && !(MEASURE_IN_PLAY.contains(&name)
+            && env(MEASURE_PLAY).is_some_and(|v| v.trim() == "1"))
+}
+
 /// Environment variables that mean a test, a measurement or a scripted run: the host's input
 /// scripts, recordings, probes and logs. Without an `NV_PRESET` they run vanilla. (`NV_SAVE_OUT`,
 /// which the preview launcher sets for real play, and `NV_SOUND`, `NV_THREADS` and the like, which
@@ -1387,7 +1408,7 @@ pub fn play_run_taken_as_test(
     let tests: Vec<&str> = TEST_VARIABLES
         .iter()
         .copied()
-        .filter(|name| env(name).is_some())
+        .filter(|name| makes_a_test(name, &env))
         .collect();
     let fixes: Vec<&str> = FIXES
         .iter()
@@ -2280,6 +2301,18 @@ mod tests {
         );
         assert_eq!(note(&[("NV_UIO", "1")]), None);
         assert_eq!(note(&[]), None);
+        // NV_MEASURE_PLAY=1: the measuring aids keep the play run; any other test variable still
+        // makes a test.
+        for name in MEASURE_IN_PLAY {
+            assert!(TEST_VARIABLES.contains(name), "{name}");
+            let pairs: &'static [(&str, &str)] = Box::leak(
+                vec![("NV_SETTINGS", "x"), (name, "1"), (MEASURE_PLAY, "1")].into_boxed_slice(),
+            );
+            let (line, choice) = run(pairs);
+            assert_eq!((line, choice.frame_limit), (None, 90), "{name}");
+        }
+        assert!(note(&[("NV_SETTINGS", "x"), ("NV_SHOT", "x"), (MEASURE_PLAY, "1")]).is_some());
+        assert!(note(&[("NV_SETTINGS", "x"), ("NV_PROFILE", "x"), (MEASURE_PLAY, "0")]).is_some());
     }
 
     /// Play.exe takes the player options' variables out in play and passes the file's choices on
