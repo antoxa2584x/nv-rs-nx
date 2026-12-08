@@ -25,7 +25,7 @@ fn switch() {
     let nvk = env::var("NVRS_SWITCH_NVK_LIB").expect(
         "NVRS_SWITCH_NVK_LIB: the folder holding Mesa's static NVK libvulkan.a (switch/README.md)",
     );
-    for name in ["nx_shim", "nx_switch", "nx_screen_test", "nx_pad", "nx_audio"] {
+    for name in ["nx_shim", "nx_switch", "nx_screen_test", "nx_pad", "nx_audio", "nx_cores"] {
         let obj = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join(format!("{name}.o"));
         let status = Command::new(format!("{dkp}/devkitA64/bin/aarch64-none-elf-gcc"))
             .args(["-O2", "-fPIE", "-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft"])
@@ -103,6 +103,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../switch/nx_screen_test.c");
     println!("cargo:rerun-if-changed=../switch/nx_pad.c");
     println!("cargo:rerun-if-changed=../switch/nx_audio.c");
+    println!("cargo:rerun-if-changed=../switch/nx_cores.c");
+    println!("cargo:rerun-if-changed=../switch/nx_npdm.h");
     println!("cargo:rerun-if-env-changed=NVRS_SWITCH_NVK_LIB");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("horizon") {
         switch();

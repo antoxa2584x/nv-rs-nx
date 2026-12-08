@@ -178,7 +178,22 @@ pub fn apply_at_start(on: bool, by: Option<&str>) -> String {
 
 /// At the start of each thread the port starts, on that thread: its call (when start-up turned
 /// it on). A refusal is said once a run.
+///
+/// On the Switch it places the thread on its cores by its name instead (`switch/nx_cores.c`): the
+/// game's thread alone on a core of its own, the sound thread on the fourth core when the process
+/// has it.
 pub fn thread_started() {
+    #[cfg(target_os = "horizon")]
+    {
+        extern "C" {
+            /// switch/nx_cores.c: the calling thread's cores by its name.
+            fn nx_thread_named(name: *const u8, len: usize);
+        }
+        if let Some(name) = std::thread::current().name() {
+            // SAFETY: the name's bytes, read during the call.
+            unsafe { nx_thread_named(name.as_ptr(), name.len()) };
+        }
+    }
     if cfg!(not(windows)) {
         return;
     }

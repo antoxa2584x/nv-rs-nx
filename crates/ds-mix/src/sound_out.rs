@@ -891,6 +891,8 @@ mod device {
         let thread = std::thread::Builder::new()
             .name("nv sound out".into())
             .spawn(move || {
+                // The fourth core when the process has it (switch/nx_cores.c).
+                qos::thread_started();
                 let (mut rate, mut channels) = (0u32, 0u32);
                 // SAFETY: two out-values.
                 if !unsafe { nx_audio_open(&mut rate, &mut channels) } {

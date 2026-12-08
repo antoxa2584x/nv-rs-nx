@@ -88,10 +88,11 @@ struct nx_start {
     void *arg;
 };
 
-// The cores an application's threads may run on: 0, 1 and 2 (core 3 is the system's).
-#define NX_APP_CORES 0x7
-// The priority the kernel round-robins on cores 0 to 2 (its preemption priority there).
+// The priority the kernel round-robins on the application's cores (its preemption priority there).
 #define NX_SLICED_PRIORITY 0x3B
+
+// nx_cores.c: the new thread's cores.
+extern void nx_cores_new_thread(void);
 
 static void *nx_thread_entry(void *p) {
     struct nx_start s = *(struct nx_start *)p;
@@ -100,10 +101,9 @@ static void *nx_thread_entry(void *p) {
     // libnx starts every thread on the process's default core (0), and Horizon does not share a
     // core between threads of one priority: the game's real threads, the render thread and NVK's
     // all queued on core 0 behind whichever was busy. Each new thread prefers the next core in
-    // turn and may run on any of the three.
-    static _Atomic unsigned next_core;
-    unsigned core = atomic_fetch_add(&next_core, 1) % 3;
-    svcSetThreadCoreMask(CUR_THREAD_HANDLE, (s32)core, NX_APP_CORES);
+    // turn and may run on any of the cores the threads not named have (nx_cores.c: without the
+    // game thread's own core and the system's).
+    nx_cores_new_thread();
     // And the one priority the kernel time-slices on the application's cores (59, 0x3B: its
     // threads take turns every 10 ms). At any other priority a thread runs until it blocks:
     // busy threads (the start's shader preparation) kept a thread they displaced, holding the

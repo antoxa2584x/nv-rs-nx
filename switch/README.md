@@ -68,6 +68,15 @@ installed as any homebrew NSP is (DBI, Goldleaf or Tinfoil, with signature patch
 `sdmc:/switch/nv-rs/nv-rs.nro` as a full application without title takeover. The NRO still goes
 where step 2 puts it.
 
+Started from the forwarder, nv-rs gets the fourth CPU core: at its first start it writes the
+forwarder's NPDM with core 3 allowed to `sdmc:/atmosphere/contents/019AEBCDE7C20000/exefs/main.npdm`
+(Atmosphère's file replacement), and from the second start on the process has all four
+(`logs/game.log`: "cores: the process has 0xF"). Then the game's thread has core 0 to itself,
+and the sound thread runs on core 3 (env.txt's `NVRS_SWITCH_FOUR_CORES` and the others below).
+Measured on a console (2026-12-08): no change in frame rate, the main thread's own work is the
+limit; with the submit and finishing threads on core 3 too, they starved there. Title takeover keeps three cores. Should the forwarder no longer start,
+delete that `main.npdm`: the forwarder is back as it was installed.
+
 The first start makes the shader cache (`machine/wgpu-cache`): the loading screens and the first
 minutes take longer, and a few hitches show while new shaders are first met; later starts read it.
 The main menu has no Quit on the Switch: close the game from the HOME menu (save first).
@@ -114,6 +123,10 @@ and works as a shell's environment does elsewhere: any `NV_` switch (`crates/hos
 | `NVRS_SWITCH_CPU_MHZ`, `NVRS_SWITCH_GPU_MHZ`, `NVRS_SWITCH_MEM_MHZ` | | other rates: the closest the hardware lists, never above (at most 1785 / 921.6 / 1600) |
 | `NVRS_SWITCH_CLOCK_FORCE` | `0` | `1`: set the clocks even with sys-clk or Horizon OC running (otherwise their profile decides) |
 | `NVRS_SWITCH_STATUS_SECONDS` | `10` | the log's status line every so many seconds (`0`: none) |
+| `NVRS_SWITCH_FOUR_CORES` | `1` | started from the forwarder: its four-core NPDM written (`0`: removed, if it is the one nv-rs wrote; three cores from its next start) |
+| `NVRS_SWITCH_FORWARDER_ID` | `019AEBCDE7C20000` | the forwarder's program id (empty: never written) |
+| `NVRS_SWITCH_GAME_CORE` | `0` with four cores, `-1` with three | the game's thread alone on that core, the other threads kept off it (`-1`: shared) |
+| `NVRS_SWITCH_THREAD_CORES` | with four cores `nv sound out=0x8` | threads' cores by name, `NAME_PREFIX=MASK,...` (bits 0-3 the cores) |
 | `NVRS_SWITCH_BUTTONS` | letters | the face buttons by their letters (A confirms, B backs out); `position`: by position, as an Xbox pad's (B, the bottom one, confirms) |
 
 ### Controls

@@ -216,6 +216,8 @@ pub(super) fn run_on_main_thread(game: Box<dyn FnOnce() + Send>) -> ! {
         .name("nv-game".into())
         .stack_size(GAME_STACK)
         .spawn(move || {
+            // Its own core when nx_cores.c gives it one.
+            qos::thread_started();
             let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(game));
             crate::end_process(if ended.is_ok() { 0 } else { 101 })
         });

@@ -530,10 +530,13 @@ static void at_exit(void) {
 
 // nx_screen_test.c: env.txt's NVRS_SWITCH_SCREEN_TEST=1.
 extern void nx_screen_test(void);
+// nx_cores.c: the forwarder's four-core NPDM and the threads' cores.
+extern void nx_cores_start(void);
 
 // viewer/src/switch.rs: after the log is open and env.txt read.
 void nx_switch_start(void) {
     report_start();
+    nx_cores_start();
     if (env_long("NVRS_SWITCH_SCREEN_TEST", 0))
         nx_screen_test();
     clocks_start();
