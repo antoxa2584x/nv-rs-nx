@@ -14,8 +14,8 @@ use engine_typed::crt::{arith, text};
 /// A page of the locale infos, the ctype table, the locale objects and the texts `strtoxl` reads.
 const LOCALE: u32 = 0x0508_0000;
 /// A locale info with `mb_cur_max` 1 and one with 2, both with the table at [`TABLE`].
-const INFO: u32 = LOCALE;
-const MB_INFO: u32 = LOCALE + 0x200;
+pub(super) const INFO: u32 = LOCALE;
+pub(super) const MB_INFO: u32 = LOCALE + 0x200;
 /// The multibyte info the objects and the thread hold.
 const MBC: u32 = LOCALE + 0x100;
 /// Locale objects (`_locale_tstruct`: locale info, multibyte info) for each info.
@@ -97,13 +97,13 @@ fn text_at(i: u32) -> u32 {
     TEXTS_AT + 0x20 * i
 }
 
-/// [`with`] over [`world_without_getptd`]: the `_getptd` `_LocaleUpdate` reaches runs translated on
-/// both sides and finds [`PTD`] through the stand-ins [`locales`] sets.
+/// [`with`] for `_LocaleUpdate`'s callers: `_getptd` finds [`PTD`] through the stand-ins
+/// [`locales`] sets.
 fn with_getptd(
     f: impl Fn(&mut Engine, &Case) -> Vec<u32> + 'static,
 ) -> impl Fn(&mut Engine, &Case) -> Vec<u32> {
     move |e, case| {
-        world_without_getptd(e);
+        world(e);
         globals(e, case.word(case.0.len() - 1));
         f(e, case)
     }
@@ -111,10 +111,10 @@ fn with_getptd(
 
 /// How the locale is given: an object, a multibyte object, none with the thread's `_ownlocale` bit 1
 /// clear (so it is set and cleared again), none with it set.
-const LOCALE_KINDS: &[u32] = &[0, 1, 2, 3];
+pub(super) const LOCALE_KINDS: &[u32] = &[0, 1, 2, 3];
 
 /// The locales, the texts and the thread's locale; the locale argument for a kind.
-fn locales(e: &mut Engine, kind: u32) -> u32 {
+pub(super) fn locales(e: &mut Engine, kind: u32) -> u32 {
     e.map(LOCALE, 0x1000);
     for (info, mb_cur_max) in [(INFO, 1), (MB_INFO, 2)] {
         e.mem.set_u32(info + 0xac, mb_cur_max);
@@ -335,7 +335,6 @@ fn strtoxl() {
     ))
     .family(&crt::CRT)
     .max_calls(MAX_CALLS)
-    .translation_calls_plainly(&[0x00ec_85e3, 0x00ed_3cdf])
     .inputs(&[
         Input::Of(TEXT_INDEXES),
         Input::Of(&[10, 0, 16, 8, 2, 36]),
@@ -369,7 +368,6 @@ fn strtoxl_locales_and_bad_arguments() {
     ))
     .family(&crt::CRT)
     .max_calls(MAX_CALLS)
-    .translation_calls_plainly(&[0x00ec_85e3, 0x00ed_3cdf])
     .inputs(&[
         Input::Of(LOCALE_KINDS),
         Input::Of(&[2, 24, 10, 26, 0, 14, 18, 0xffff_ffff]),
@@ -397,7 +395,6 @@ fn strtol() {
     Diff::new(entry!(0x00ec_8d08, text::strtol(u32, u32, i32) -> i32))
         .family(&crt::CRT)
         .max_calls(MAX_CALLS)
-        .translation_calls_plainly(&[0x00ec_85e3, 0x00ed_3cdf])
         .inputs(&[
             Input::Of(TEXT_INDEXES),
             Input::Of(&[10, 0, 16, 7]),
@@ -422,11 +419,14 @@ fn gcvt_s_stand_in(e: &mut Engine, a: &[u32]) -> Ret {
     ret(if a[4] == 0 { 0x16 } else { 0 })
 }
 
+/// `_gcvt` over `__gcvt_s`'s stand-in. `__gcvt_s` is the family's (batch core-009, tested over its
+/// locale and conversions in `cvt`) and `_gcvt` reaches it with `typed_call!`; the family is not
+/// named and the address goes by address, so the member is doubled on both sides.
 #[test]
 fn gcvt() {
     Diff::new(entry!(0x00ec_dd16, text::gcvt(f64, i32, u32) -> u32))
-        .family(&crt::CRT)
         .max_calls(MAX_CALLS)
+        .goes_by_address(&[0x00ec_dbf6])
         .inputs(&[
             Input::F64,
             Input::Of(&[6, 1, 0, 17, 0xffff_ffff]),
@@ -445,10 +445,7 @@ fn gcvt() {
 
 // ---- ceil, _CIasin, __aulldvrm ----
 
-/// `ceil`'s constants as the exe has them, and the error reports' stand-ins: each of the x87 body's
-/// logs its words and answers the double after the code; `___libm_error_support`'s logs its code
-/// and where its second and third pointers lie from its first, and rewrites the double through the
-/// third, so all three must be the one slot `ceil` loads its answer from.
+/// `ceil`'s constants as the exe has them; the error reports it reaches run as they are.
 fn ceil_world(e: &mut Engine) {
     e.mem.set_u64(0x010f_1ff0, 1.0f64.to_bits());
     e.mem.set_u64(0x010f_1ff8, 1.0f64.to_bits());
@@ -459,6 +456,13 @@ fn ceil_world(e: &mut Engine) {
     e.mem.set_u64(0x010f_2030, (-0.0f64).to_bits());
     e.mem.set_u32(0x011c_278c, 0x1b3f);
     e.mem.set_u64(0x0101_2070, 1.0f64.to_bits());
+}
+
+/// The error reports' stand-ins: each of the x87 body's logs its words and answers the double after
+/// the code; `___libm_error_support`'s logs its code and where its second and third pointers lie
+/// from its first, and rewrites the double through the third, so all three must be the one slot
+/// `ceil` loads its answer from.
+fn ceil_report_stand_ins(e: &mut Engine) {
     e.register(0x00ed_5837, |e, a| report_stand_in(e, 0x5837, a, 1));
     e.register(0x00ed_588c, |e, a| report_stand_in(e, 0x588c, a, 2));
     e.register(0x00ed_429f, |e, a| {
@@ -545,10 +549,17 @@ fn sptype_stand_in(e: &mut Engine, a: &[u32]) -> Ret {
 
 /// `ceil`'s x87 body for an infinity or NaN, whatever class `__sptype` answers: the real one only
 /// answers 1 to 3 for the quiet copy it is given, so the error report of operation 8 needs another.
+/// The reports are stand-ins, so the family's natives go by address here.
 #[test]
 fn ceil_classes() {
     Diff::new(entry!(0x00ec_9e10, arith::ceil(f64) -> f64))
-        .family(&crt::CRT)
+        .goes_by_address(&[
+            0x00ee_23bc,
+            0x00ed_5981,
+            0x00ed_5837,
+            0x00ed_588c,
+            0x00ed_429f,
+        ])
         .family(&leaf::LEAVES)
         .max_calls(MAX_CALLS)
         .sets_control_word()
@@ -559,6 +570,7 @@ fn ceil_classes() {
         ])
         .setup(with(|e, case| {
             ceil_world(e);
+            ceil_report_stand_ins(e);
             e.register(0x00ed_5981, sptype_stand_in);
             e.mem.set_u32(OUT, case.word(0));
             let x = CEIL_VALUES[case.word(1) as usize];

@@ -4,9 +4,9 @@
 //! a page whose next page is unmapped, so a scan that read past the page of a byte the exe reads
 //! would stop where the translation doesn't.
 //!
-//! What stands in: `__getptd_noexit`, `_getptd`, `__raise_exc_ex`, `___libm_error_support`,
-//! `__cintrindisp2` and the locale-aware case routines, each logging its words; everything else runs
-//! translated.
+//! What stands in: the thread's data as `__getptd_noexit` finds it ([`thread_data`]),
+//! `RaiseException` (its import) and `__strnicmp_l`, each logging its words; everything else runs
+//! translated. The case routines of a changed locale find the thread's ([`c_locale`]).
 
 use engine as _;
 use engine_core::prelude::*;
@@ -14,15 +14,120 @@ use engine_core::typed::diff::{Case, Diff, Input};
 use engine_core::units::crt::fdiv as fdiv_core;
 use engine_typed::crt::{self, crt_a, crt_b, crt_c, crt_e, fdiv, glue, math, mem, string};
 
-// Batch core-001: the rest of the runtime's own file, in four parts.
+/// What the exception and trig natives (`seh.rs`, `trig.rs`) run in place rather than call, for
+/// `typed_interface`'s check that no extender wraps them, no fix overrides them and no game patch
+/// changes them: `__SEH_epilog4` (`00ed1759`, the `__except` blocks' leave), the x87 trig bodies
+/// the loaders fall into (`00ec9fc8`, `00eca0f8`, `00eca628`) and the fast exit they jump to
+/// (`00ed281e`), and the SSE2 cores the `cos`, `sin` and `tan` bodies fall into (`00ed979e`,
+/// `00ed994e`, `00edb89e`).
+#[allow(dead_code)]
+const IN_PLACE: &[u32] = &[
+    0x00ed_1759,
+    0x00ec_9fc8,
+    0x00ec_a0f8,
+    0x00ec_a628,
+    0x00ed_281e,
+    0x00ed_979e,
+    0x00ed_994e,
+    0x00ed_b89e,
+];
+
+// Batch core-001: the rest of the runtime's own file, in four parts; batch core-013: the case and
+// multibyte routines with `_stat64i32` (stat.rs) and the reading side of the streams (in stdio.rs).
 #[path = "typed_crt/runtime.rs"]
 mod runtime;
+#[path = "typed_crt/stat.rs"]
+mod stat;
 #[path = "typed_crt/stdio.rs"]
 mod stdio;
 #[path = "typed_crt/text_arith.rs"]
 mod text_arith;
 #[path = "typed_crt/thread_data.rs"]
 mod thread_data;
+// Batch core-009, part b: the low-level write and the signal, path and error-mode files (its locale
+// files are in `typed_crt_locale`).
+#[path = "typed_crt/misc3.rs"]
+mod misc3;
+#[path = "typed_crt/write.rs"]
+mod write;
+
+// Batch core-009 (part a): the conversions, the C++ frame code, the files, the floating-point
+// start-up and the stream positions.
+#[path = "typed_crt/cvt.rs"]
+mod cvt;
+#[path = "typed_crt/cxxframe.rs"]
+mod cxxframe;
+#[path = "typed_crt/files.rs"]
+mod files;
+#[path = "typed_crt/fpinit.rs"]
+mod fpinit;
+#[path = "typed_crt/io2.rs"]
+mod io2;
+
+// Batch core-010: the formatted input and the text-to-float conversion.
+#[path = "typed_crt/scanf.rs"]
+mod scanf;
+
+// Batch core-011: `units/crt/seh.rs`.
+#[path = "typed_crt/seh.rs"]
+mod seh;
+
+// Batch core-012: the later runtime files, one each.
+#[path = "typed_crt/misc6.rs"]
+mod misc6;
+#[path = "typed_crt/misc7.rs"]
+mod misc7;
+#[path = "typed_crt/misc8.rs"]
+mod misc8;
+#[path = "typed_crt/misc9.rs"]
+mod misc9;
+#[path = "typed_crt/printf.rs"]
+mod printf;
+
+// Batch core-012: the locale-name search, the class-hierarchy searches, the exit and heap locks,
+// the small-block heap, `qsort` and the tables' start-up.
+#[path = "typed_crt/exit_heap.rs"]
+mod exit_heap;
+#[path = "typed_crt/qualified.rs"]
+mod qualified;
+#[path = "typed_crt/rtti.rs"]
+mod rtti;
+#[path = "typed_crt/sbh.rs"]
+mod sbh;
+#[path = "typed_crt/sort.rs"]
+mod sort;
+#[path = "typed_crt/startup.rs"]
+mod startup;
+
+// Batch core-013: the local time and time zone, sine, cosine and tangent, and the wide-character
+// conversions with `%a`.
+#[path = "typed_crt/time.rs"]
+mod time;
+#[path = "typed_crt/trig.rs"]
+mod trig;
+#[path = "typed_crt/wide.rs"]
+mod wide;
+
+// Batch core-006: `units/crt/misc2.rs`, in two parts.
+#[path = "typed_crt/misc2_a.rs"]
+mod misc2_a;
+#[path = "typed_crt/misc2_b.rs"]
+mod misc2_b;
+// Batch core-007: `units/crt/misc4.rs`.
+#[path = "typed_crt/misc4.rs"]
+mod misc4;
+// Batch core-008: `units/crt/misc5.rs`.
+#[path = "typed_crt/misc5.rs"]
+mod misc5;
+
+// Batch core-005: the x87 maths and their entries (a), the dispatch's two-operand half, the exits
+// and the error reports (b), and the dispatchers, their tail and the SSE2 cores (c).
+#[path = "typed_crt/math_a.rs"]
+mod math_a;
+#[path = "typed_crt/math_b.rs"]
+mod math_b;
+#[path = "typed_crt/math_c.rs"]
+mod math_c;
 
 /// The most calls one run makes here is a few dozen.
 const MAX_CALLS: usize = 2_000;
@@ -38,6 +143,9 @@ const OUT: u32 = 0x0502_0000;
 
 /// The thread data block `__getptd_noexit` and `_getptd` hand back.
 const PTD: u32 = 0x0504_0000;
+/// What the handler `RaiseException` stands in for does: nonzero at +0 sets the record's first
+/// word from +4, its enable word from +8 and its result from +0x10.
+const HANDLER: u32 = 0x0503_0000;
 /// The module handle `GetModuleHandleW` answers for `KERNEL32.DLL`.
 const KERNEL32: u32 = 0x7c80_0000;
 
@@ -107,18 +215,9 @@ const CONTROL_WORDS: &[u32] = &[
     0x027f, 0x007f, 0x037f, 0x0c7f, 0x087f, 0x047f, 0x005f, 0x0040,
 ];
 
-/// The exe's constants these routines read, the pages they live on, and the stand-ins.
+/// The exe's constants these routines read, the pages they live on, and the stand-ins. `_getptd`
+/// (`00ed11de`) is a CRT native: it finds [`PTD`] through [`thread_data`].
 fn world(e: &mut Engine) {
-    world_without_getptd(e);
-    e.register(0x00ed_11de, |e, _| {
-        log(e, 0x11de, 0);
-        ret(PTD)
-    });
-}
-
-/// [`world`] without its `_getptd` stand-in, for a test that runs the translated `_getptd` on both
-/// sides.
-fn world_without_getptd(e: &mut Engine) {
     e.map(LOG, 0x2000);
     for page in [
         0x0101_2000,
@@ -134,6 +233,7 @@ fn world_without_getptd(e: &mut Engine) {
     e.map(PAGE, 0x1000);
     e.map(OUT, 0x1000);
     e.map(PTD, 0x1000);
+    e.map(HANDLER, 0x1000);
     // The extended indefinite NaN, the doubles 1.0 and 0.0, +infinity and the largest double.
     e.mem.set_u64(0x011c_1d00, 0xc000_0000_0000_0000);
     e.mem.set_u16(0x011c_1d08, 0xffff);
@@ -156,30 +256,22 @@ fn world_without_getptd(e: &mut Engine) {
     for i in 0..0x40u32 {
         e.mem.set_u8(OUT + i, 0x40 + i as u8);
     }
-    e.register(0x00ed_1165, |e, _| {
-        log(e, 0x1165, 0);
-        ret(PTD)
-    });
-    e.register(0x00ed_5255, |e, a| {
-        for w in a {
-            log(e, 0x5255, *w);
+    thread_data(e, PTD);
+    // `RaiseException`: the code, then the `_FPIEEE_RECORD`'s words (the argument array's one word).
+    e.register(0x00fd_f154, |e, a| {
+        for w in &a[..3] {
+            log(e, 0xf154, *w);
+        }
+        let record = e.mem.u32(a[3]);
+        for offset in [0, 4, 8, 0xc, 0x10, 0x14, 0x20, 0x50, 0x54, 0x60] {
+            log(e, 0xf155, e.mem.u32(record + offset));
+        }
+        if e.mem.u32(HANDLER) != 0 {
+            e.mem.set_u32(record, e.mem.u32(HANDLER + 4));
+            e.mem.set_u32(record + 8, e.mem.u32(HANDLER + 8));
+            e.mem.set_u64(record + 0x50, e.mem.u64(HANDLER + 0x10));
         }
         ret(0)
-    });
-    e.register(0x00ed_429f, |e, a| {
-        log(e, 0x429f, a[3]);
-        let slot = a[0];
-        let v = e.mem.u64(slot) ^ 1;
-        e.mem.set_u64(slot, v);
-        ret(0)
-    });
-    e.register(0x00ed_6070, |e, a| {
-        log(e, 0x6070, a[0]);
-        Ret {
-            st0: f64::from_bits(u64::from(a[1]) | u64::from(a[2]) << 32)
-                - f64::from_bits(u64::from(a[3]) | u64::from(a[4]) << 32),
-            ..Ret::default()
-        }
     });
     // `__invoke_watson`, which the invalid-parameter report ends in without a handler (it ends the
     // process): logged instead.
@@ -187,18 +279,203 @@ fn world_without_getptd(e: &mut Engine) {
         log(e, 0x7b08, a[0]);
         ret(0)
     });
-    // The locale-aware case routines: each logs its first word and answers a mix of two.
-    e.register(0x00ec_6695, |e, a| locale_stand_in(e, 0x6695, a));
-    e.register(0x00ec_a6de, |e, a| locale_stand_in(e, 0xa6de, a));
-    e.register(0x00ec_680f, |e, a| locale_stand_in(e, 0x680f, a));
+    // `__strnicmp_l`: logs its first word and answers a mix of two.
     e.register(0x00ec_7dce, |e, a| locale_stand_in(e, 0x7dce, a));
-    // The pointer-encoding chain's imports: no TLS value, so `__encode_pointer` and
-    // `__decode_pointer` fall through to `KERNEL32.DLL`'s, answered as the identity.
-    e.register(0x00fd_f044, |_, _| ret(0));
+    // The pointer-encoding chain's imports: with a thread block (whose cached pointers are 0) the
+    // value passes unchanged; without one, `__encode_pointer` and `__decode_pointer` fall through
+    // to `KERNEL32.DLL`'s, answered as the identity.
     e.register(0x00fd_f198, |_, _| ret(0x5000));
     e.register(0x00fd_f0ac, |_, _| ret(0x6000));
     e.register(0x00fd_f104, |_, _| ret(0));
     e.register(0x6000, |_, a| ret(a[0]));
+}
+
+/// `_pow10pos` (`011c2cb0`) and `_pow10neg` (`011c2e10`), the power-of-ten tables
+/// `__multtenpow12` walks (`$I10_OUTPUT` and `__strgtold12_l` inline it): 10^(j * 8^g) for g 0..4
+/// and j 1..7, then 10^4096, and their reciprocals. Each entry is computed from the exact power as
+/// the exe's are (the translation's unit tests check them against the exe byte for byte): the top
+/// 64 bits rounded to nearest (bytes 2-9), the next 16 rounded on their own (bytes 0-1), the
+/// exponent biased by 0x3ffe (bytes 10-11). The bytes are worked out once per process: the exact
+/// powers down to 10^-4096 took about 100 ms of every engine's setup in the test build.
+fn pow10_tables(e: &mut Engine) {
+    /// A big unsigned number in 32-bit limbs, least significant first.
+    type Big = Vec<u32>;
+
+    fn times_ten(a: &mut Big) {
+        let mut carry = 0u64;
+        for limb in a.iter_mut() {
+            let v = u64::from(*limb) * 10 + carry;
+            *limb = v as u32;
+            carry = v >> 32;
+        }
+        if carry != 0 {
+            a.push(carry as u32);
+        }
+    }
+
+    fn bit(a: &Big, i: usize) -> bool {
+        a.get(i / 32).is_some_and(|l| l >> (i % 32) & 1 != 0)
+    }
+
+    fn bit_length(a: &Big) -> usize {
+        let top = a.iter().rposition(|&l| l != 0).unwrap();
+        32 * top + (32 - a[top].leading_zeros() as usize)
+    }
+
+    /// `a >= b` for numbers of the same limb count.
+    fn at_least(a: &Big, b: &Big) -> bool {
+        for (x, y) in a.iter().rev().zip(b.iter().rev()) {
+            if x != y {
+                return x > y;
+            }
+        }
+        true
+    }
+
+    fn subtract(a: &mut Big, b: &Big) {
+        let mut borrow = 0i64;
+        for (x, y) in a.iter_mut().zip(b.iter()) {
+            let v = i64::from(*x) - i64::from(*y) - borrow;
+            *x = v as u32;
+            borrow = i64::from(v < 0);
+        }
+    }
+
+    fn double(a: &mut Big) {
+        let mut carry = 0u32;
+        for limb in a.iter_mut() {
+            let next = *limb >> 31;
+            *limb = *limb << 1 | carry;
+            carry = next;
+        }
+    }
+
+    /// The first 81 bits of 10^k from its leading one, and the binary exponent `e` with
+    /// 10^k = 0.b0b1.. * 2^e.
+    fn power_bits(k: i32) -> ([bool; 81], i32) {
+        let mut ten: Big = vec![1];
+        for _ in 0..k.unsigned_abs() {
+            times_ten(&mut ten);
+        }
+        let mut out = [false; 81];
+        if k >= 0 {
+            let length = bit_length(&ten);
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = i < length && bit(&ten, length - 1 - i);
+            }
+            return (out, length as i32);
+        }
+        ten.push(0);
+        let mut rest: Big = vec![0; ten.len()];
+        rest[0] = 1;
+        let mut place = 0i32;
+        let mut first = None;
+        let mut taken = 0;
+        while taken < out.len() {
+            double(&mut rest);
+            place += 1;
+            let one = at_least(&rest, &ten);
+            if one {
+                subtract(&mut rest, &ten);
+                first.get_or_insert(place);
+            }
+            if first.is_some() {
+                out[taken] = one;
+                taken += 1;
+            }
+        }
+        (out, 1 - first.unwrap())
+    }
+
+    fn entry(k: i32) -> [u8; 12] {
+        let (bits, exponent) = power_bits(k);
+        let take =
+            |range: std::ops::Range<usize>| range.fold(0u64, |v, i| v << 1 | u64::from(bits[i]));
+        let high = take(0..64).wrapping_add(u64::from(bits[64]));
+        let low = (take(64..80) as u16).wrapping_add(u16::from(bits[80]));
+        let mut out = [0u8; 12];
+        out[0..2].copy_from_slice(&low.to_le_bytes());
+        out[2..10].copy_from_slice(&high.to_le_bytes());
+        out[10..12].copy_from_slice(&((exponent + 0x3ffe) as u16).to_le_bytes());
+        out
+    }
+
+    static TABLES: std::sync::OnceLock<[(u32, Vec<u8>); 2]> = std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let mut powers = Vec::new();
+        for g in 0..4 {
+            for j in 1..=7 {
+                powers.push(j * 8i32.pow(g));
+            }
+        }
+        powers.push(4096);
+        let table = |sign: i32| powers.iter().flat_map(|k| entry(sign * k)).collect();
+        [(0x011c_2cb0, table(1)), (0x011c_2e10, table(-1))]
+    });
+    for (at, bytes) in tables {
+        e.mem.write(*at, bytes);
+    }
+}
+
+/// The thread's locale, which `_LocaleUpdate` finds when no locale is given, at the end of the
+/// thread's data page: a locale info (`mb_cur_max` 1, no `LC_CTYPE` handle) with a ctype table, a
+/// lower-case and an upper-case map (ASCII and Latin-1 letters), and an empty multibyte info, both
+/// the global ones. `__crtLCMapStringA_stat` answers 0 (its mode word 3), so a character above 0xff
+/// stays.
+fn c_locale(e: &mut Engine) {
+    const INFO: u32 = PTD + 0x800;
+    const MBC: u32 = PTD + 0x900;
+    const CTYPE: u32 = PTD + 0xc00;
+    const LOWER: u32 = PTD + 0xe00;
+    const UPPER: u32 = PTD + 0xf00;
+    e.mem.set_u32(INFO + 0xac, 1);
+    e.mem.set_u32(INFO + 0xc8, CTYPE);
+    e.mem.set_u32(INFO + 0xcc, LOWER);
+    e.mem.set_u32(INFO + 0xd0, UPPER);
+    for c in 0..=0xffu32 {
+        let upper = c.wrapping_sub(0x41) <= 0x19 || ((0xc0..=0xde).contains(&c) && c != 0xd7);
+        let lower = c.wrapping_sub(0x61) <= 0x19 || ((0xe0..=0xfe).contains(&c) && c != 0xf7);
+        let kind = if upper {
+            0x101
+        } else if lower {
+            0x102
+        } else if (0x30..=0x39).contains(&c) {
+            0x84
+        } else if c == 0x20 || (9..=0xd).contains(&c) {
+            0x48
+        } else {
+            0
+        };
+        e.mem.set_u16(CTYPE + 2 * c, kind);
+        e.mem
+            .set_u8(LOWER + c, (if upper { c + 0x20 } else { c }) as u8);
+        e.mem
+            .set_u8(UPPER + c, (if lower { c - 0x20 } else { c }) as u8);
+    }
+    e.mem.set_u32(PTD + 0x68, MBC);
+    e.mem.set_u32(PTD + 0x6c, INFO);
+    e.mem.set_u32(0x011c_2218, MBC);
+    e.mem.set_u32(0x011c_23f8, INFO);
+    e.mem.set_u32(0x0126_fdf8, 3);
+}
+
+/// `__getptd_noexit` (`00ed1165`, in the crt family) finding `block` in the FLS slot: the getter in
+/// the TLS slot (`TlsGetValue`, which `___set_flsgetvalue`, the crt family's, reads) hands it back,
+/// and `GetLastError` and `SetLastError` keep the last error. Without a block, `__calloc_crt`
+/// (`00ed0d24`) has no memory for a new one, so the thread has no data (0).
+fn thread_data(e: &mut Engine, block: u32) {
+    const FLS_GETTER: u32 = 0x0e7f_0000;
+    e.map(0x011c_1000, 0x1000);
+    e.register(0x00fd_f094, |_, _| ret(0));
+    e.register(0x00fd_f1dc, |_, _| ret(0));
+    e.register(0x00fd_f044, |_, _| ret(FLS_GETTER));
+    e.register_double(FLS_GETTER, move |e, _| {
+        log(e, 0x1165, 0);
+        ret(block)
+    });
+    if block == 0 {
+        e.register(0x00ed_0d24, |_, _| ret(0));
+    }
 }
 
 /// The globals a case sets: the math-error switch, `_matherr`'s skip, the two SSE2 switches and
@@ -213,14 +490,39 @@ fn globals(e: &mut Engine, bits: u32) {
 
 const GLOBALS: &[u32] = &[0, 1, 2, 4, 8, 0xc, 0x10, 0x1f];
 
+/// The words `0..N`: one per case of a table a test indexes.
+const fn indexes<const N: usize>() -> [u32; N] {
+    let mut words = [0; N];
+    let mut i = 0;
+    while i < N {
+        words[i] = i as u32;
+        i += 1;
+    }
+    words
+}
+
 trait Common {
     fn common(self) -> Diff;
+
+    /// [`Common::common`] without the family, its members going by address: for a test whose setup
+    /// doubles a function the family holds, or may hold once another piece of the runtime is native.
+    /// Every member runs translated on both sides there; the direct calls into them are compared in
+    /// their own tests.
+    fn by_address(self) -> Diff;
 }
 
 impl Common for Diff {
     fn common(self) -> Diff {
         self.family(&crt::CRT)
             .family(&leaf::LEAVES)
+            .max_calls(MAX_CALLS)
+            .max_cases(160)
+    }
+
+    fn by_address(self) -> Diff {
+        let members: Vec<u32> = (crt::CRT.funcs)().iter().map(|f| f.0).collect();
+        self.family(&leaf::LEAVES)
+            .goes_by_address(&members)
             .max_calls(MAX_CALLS)
             .max_cases(160)
     }
@@ -540,6 +842,8 @@ fn handle_exc_underflow() {
     .assert_same();
 }
 
+/// `__raise_exc`: `__raise_exc_ex` (a native of this family) with doubles, over the flags, the
+/// control words and operands.
 #[test]
 fn raise_exc() {
     Diff::new(entry!(
@@ -547,8 +851,32 @@ fn raise_exc() {
         math::raise_exc(u32, u32, u32, u32, u32, u32) -> u32
     ))
     .common()
-    .inputs(&[Input::Word, Input::Of(&[1, 0x10]), Input::Of(&[0])])
-    .setup(with(|_, case| vec![case.word(0), 2, case.word(1), 4, 5, 6]))
+    .inputs(&[
+        Input::Of(HANDLE_FLAGS),
+        Input::Of(HANDLE_CONTROLS),
+        Input::F64,
+        Input::Of(&[0, 1]),
+        Input::Of(&[0]),
+    ])
+    .float_sweep(FLOAT_SWEEP)
+    .setup(with(|e, case| {
+        let (record, control) = (OUT + 0x200, OUT + 0x300);
+        e.mem.set_u32(control, case.word(1));
+        e.mem.set_u64(OUT + 0x310, case.f64(2).to_bits());
+        e.mem.set_u64(OUT + 0x318, (-case.f64(2)).to_bits());
+        e.mem.set_u32(HANDLER, case.word(3));
+        e.mem.set_u32(HANDLER + 4, 0x1d);
+        e.mem.set_u32(HANDLER + 8, 0x15);
+        e.mem.set_u64(HANDLER + 0x10, 0x7ff4_0000_0000_0001);
+        vec![
+            record,
+            control,
+            case.word(0),
+            0x1a,
+            OUT + 0x310,
+            OUT + 0x318,
+        ]
+    }))
     .run()
     .assert_same();
 }
@@ -621,7 +949,7 @@ fn errno() {
         .setup(|e, case| {
             world(e);
             if case.word(0) == 0 {
-                e.register(0x00ed_1165, |_, _| ret(0));
+                thread_data(e, 0);
             }
             vec![]
         })
@@ -721,8 +1049,10 @@ fn finite() {
 fn ci_fmod() {
     Diff::new(entry!(0x00ec_913a, math::ci_fmod(f64, f64) -> f64))
         .common()
+        .sets_control_word()
         .inputs(&[Input::F64, Input::F64, Input::Of(&[0])])
-        .setup(with(|_, case| {
+        .setup(with(|e, case| {
+            math_descriptors(e);
             let mut w = words(case.f64(0)).to_vec();
             w.extend(words(case.f64(1)));
             w
@@ -1075,7 +1405,6 @@ fn memcpy_s() {
         mem::memcpy_s(Ptr, u32, Ptr, u32) -> u32
     ))
     .common()
-    .translation_calls_plainly(&[0x00ec_85e3])
     .inputs(&[
         Input::Of(&[1, 0]),
         Input::Of(&[0, 4, 0x10, 0x200]),
@@ -1200,7 +1529,10 @@ fn tolower() {
     Diff::new(entry!(0x00ec_67aa, string::tolower(u32) -> u32))
         .common()
         .inputs(&[Input::Of(CHARACTERS), Input::Of(&[0, 0x10])])
-        .setup(with(|_, case| vec![case.word(0)]))
+        .setup(with(|e, case| {
+            c_locale(e);
+            vec![case.word(0)]
+        }))
         .run()
         .assert_same();
 }
@@ -1210,7 +1542,10 @@ fn toupper() {
     Diff::new(entry!(0x00ec_a7f4, string::toupper(u32) -> u32))
         .common()
         .inputs(&[Input::Of(CHARACTERS), Input::Of(&[0, 0x10])])
-        .setup(with(|_, case| vec![case.word(0)]))
+        .setup(with(|e, case| {
+            c_locale(e);
+            vec![case.word(0)]
+        }))
         .run()
         .assert_same();
 }
@@ -1240,7 +1575,10 @@ fn stricmp() {
             Input::Of(&[0, 0x10]),
         ])
         .max_cases(200)
-        .setup(with(|_, case| vec![case.word(0), case.word(1)]))
+        .setup(with(|e, case| {
+            c_locale(e);
+            vec![case.word(0), case.word(1)]
+        }))
         .run()
         .assert_same();
 }
@@ -1594,8 +1932,8 @@ fn memset_high() {
 // ---- The SSE2 maths entries, atan2 and the start-up and I/O routines ----
 
 /// [`world`] with every page of the maths bodies' constants (`010e0000`..`01100000`) mapped, and
-/// the pointer-encoding chain's imports answered: no TLS value, `KERNEL32` at `0x5000`, its
-/// `EncodePointer` at `0x6000` (the value passed through).
+/// the pointer-encoding chain's imports answered: `KERNEL32` at `0x5000`, its `EncodePointer` at
+/// `0x6000` (the value passed through). The thread keeps [`world`]'s block, so `_errno` finds it.
 fn crte_world(e: &mut Engine) {
     world(e);
     e.map(0x010e_0000, 0x2_0000);
@@ -1603,7 +1941,6 @@ fn crte_world(e: &mut Engine) {
     // zero and stay a denormal for good.
     e.mem.set_u64(0x010f_c600, 0x4330_0000_0000_0000);
     e.mem.set_u64(0x010f_d410, 0x4330_0000_0000_0000);
-    e.register(0x00fd_f044, |_, _| ret(0));
     e.register(0x00fd_f198, |_, _| ret(0x5000));
     e.register(0x00fd_f0ac, |_, _| ret(0x6000));
     e.register(0x00fd_f104, |_, _| ret(0));
@@ -1725,7 +2062,6 @@ fn crte_log10_sse2_register() {
 fn crte_atan2() {
     Diff::new(entry!(0x00ec_9760, crt_e::atan2(f64, f64) -> f64))
         .common()
-        .translation_calls_plainly(&[0x00ed_60eb])
         .inputs(&[Input::F64, Input::F64])
         .float_sweep(FLOAT_SWEEP)
         .setup(|e, case| {
@@ -1740,19 +2076,10 @@ fn crte_atan2() {
         .assert_same();
 }
 
-/// The translation of `__initp_eh_hooks` with `__encode_pointer` called in place, as the typed
-/// version's call to the family's native member does.
-fn crte_initp_eh_hooks_reference(e: &mut Engine, _unused: u32) {
-    let encoded = engine_core::units::crt::encode_pointer(e, 0x00ed_14b4);
-    e.mem.set_u32(0x0126_fe10, encoded);
-}
-
 #[test]
 fn crte_initp_eh_hooks() {
     Diff::new(entry!(0x00ed_1538, crt_e::initp_eh_hooks(u32)))
         .common()
-        .translation(entry!(0x00ed_1538, crte_initp_eh_hooks_reference(u32)).1)
-        .translation_calls_plainly(&[0x00ed_0f17])
         .inputs(&[Input::Of(&[0])])
         .setup(|e, _| {
             crte_world(e);
@@ -1766,7 +2093,6 @@ fn crte_initp_eh_hooks() {
 fn crte_fileno() {
     Diff::new(entry!(0x00ed_806c, crt_e::fileno(Ptr) -> u32))
         .common()
-        .translation_calls_plainly(&[0x00ec_85e3])
         .inputs(&[Input::Of(&[0, OUT, OUT + 0x10])])
         .setup(|e, case| {
             crte_world(e);
@@ -1944,7 +2270,6 @@ fn crtd_fmod_descriptor(e: &mut Engine) {
 fn crtd_fmod() {
     Diff::new(entry!(0x00ec_9130, crt::crt_d::fmod(f64, f64) -> f64))
         .common()
-        .translation_calls_plainly(&[0x00ed_60eb])
         .inputs(&[Input::F64, Input::F64, Input::Of(GLOBALS)])
         .float_sweep(FLOAT_SWEEP)
         .setup(crtd_with(|e, case| {
@@ -2011,8 +2336,7 @@ const CRTB_CACHED: u32 = 0x0500_3000;
 const CRTB_PROC: u32 = 0x0500_4000;
 /// The words the doubled functions read, so each stand-in stays a plain function.
 const CRTB_CONFIG: u32 = 0x0500_5000;
-/// `_unlock` and the import it leaves the section through.
-const CRTB_UNLOCK: u32 = 0x00ed_de5f;
+/// The import `_unlock` leaves the section through.
 const CRTB_LEAVE_CRITICAL_SECTION: u32 = 0x00fd_f100;
 /// The lock table's entry for lock 0xA.
 const CRTB_LOCK_A: u32 = 0x011c_28a8 + 0xa * 8;
@@ -2139,7 +2463,6 @@ fn crtb_mtinitlocknum_finally() {
             e.register(CRTB_LEAVE_CRITICAL_SECTION, |_, _| ret(0));
             vec![]
         }))
-        .translation_calls_plainly(&[CRTB_UNLOCK])
         .run()
         .assert_same();
 }
@@ -2168,16 +2491,10 @@ fn crta_empty_init_pointer() {
         .assert_same();
 }
 
-fn crta_encoded_null_reference(e: &mut Engine) -> u32 {
-    engine_core::units::crt::encode_pointer(e, 0)
-}
-
 #[test]
 fn crta_encoded_null() {
     Diff::new(entry!(0x00ed_0f89, crt_a::encoded_null() -> u32))
         .common()
-        .translation(entry!(0x00ed_0f89, crta_encoded_null_reference() -> u32).1)
-        .translation_calls_plainly(&[0x00ed_0f17])
         .inputs(&[])
         .setup(|e, _| {
             world(e);
@@ -2192,7 +2509,6 @@ fn crta_encoded_null() {
 fn crta_unlock_d() {
     Diff::new(entry!(0x00ed_1153, crt_a::fn_00ed1153()))
         .common()
-        .translation_calls_plainly(&[0x00ed_de5f])
         .inputs(&[Input::Word])
         .setup(|e, case| {
             world(e);
@@ -2208,7 +2524,6 @@ fn crta_unlock_d() {
 fn crta_unlock_c() {
     Diff::new(entry!(0x00ed_115c, crt_a::fn_00ed115c()))
         .common()
-        .translation_calls_plainly(&[0x00ed_de5f])
         .inputs(&[Input::Word])
         .setup(|e, case| {
             world(e);
@@ -3845,9 +4160,9 @@ fn answer(e: &Engine, n: u32) -> Ret {
 }
 
 /// [`world`] and the pages the glue reaches past it: the stand-ins' answers, the exit table's and
-/// the TLS callback's page, the stream table's handle blocks; `_lock`, `_unlock` and
-/// `_unlock_fhandle` stood in, and `LeaveCriticalSection`, which `__unlock_file` (a CRT native)
-/// reaches for a stream outside `_iob`.
+/// the TLS callback's page, the handle table's blocks (blocks -1, 0 and 1). `_lock`, `_unlock`,
+/// `_unlock_fhandle` and `__unlock_file` are CRT natives: every lock has a section, and
+/// `EnterCriticalSection` and `LeaveCriticalSection` log the section they are given.
 fn glue_world(e: &mut Engine) {
     world(e);
     e.map(ANSWERS, 0x1000);
@@ -3856,23 +4171,24 @@ fn glue_world(e: &mut Engine) {
     for i in 0..0x800u32 {
         e.mem.set_u32(BLOCKS + 4 * i, 0xffff_ffff - i);
     }
-    e.register(0x00ed_df39, |e, a| {
-        log(e, 0xdf39, a[0]);
-        ret(0)
-    });
-    e.register(0x00ed_de5f, |e, a| {
-        log(e, 0xde5f, a[0]);
+    e.mem.set_u32(0x0127_095c, BLOCKS + 0x1000);
+    e.mem.set_u32(0x0127_0960, BLOCKS);
+    e.mem.set_u32(0x0127_0964, BLOCKS + 0x800);
+    for n in 0..0x24u32 {
+        e.mem.set_u32(0x011c_28a8 + 8 * n, 0x0e00_0000 + 0x20 * n);
+    }
+    e.register(0x00fd_f05c, |e, a| {
+        log(e, 0xf05c, a[0]);
         ret(0)
     });
     e.register(0x00fd_f100, |e, a| {
         log(e, 0xf100, a[0]);
         ret(0)
     });
-    e.register(0x00ee_2f5c, |e, a| {
-        log(e, 0x2f5c, a[0]);
-        ret(0)
-    });
 }
+
+/// Handles in blocks 0 and 1 and in block -1 (a negative handle).
+const HANDLES: &[u32] = &[0, 1, 0x1f, 0x20, 0x3f, 0xffff_ffe0, 0xffff_ffff];
 
 /// A PE image at `00400000`: `MZ`, the PE header at +0x80 and two sections, A (RVA `1000`, up to
 /// `cf3000`, holding the floating-point initializer pointer) and B (up to `ef3000`, holding the TLS
@@ -4031,7 +4347,7 @@ fn fwrite_finally() {
 fn close_finally() {
     Diff::new(entry!(0x00ed_81fd, glue::close_finally(u32)))
         .common()
-        .inputs(&[Input::Word])
+        .inputs(&[Input::Of(HANDLES)])
         .setup(|e, case| {
             glue_world(e);
             case.words()
@@ -4044,7 +4360,7 @@ fn close_finally() {
 fn write_finally() {
     Diff::new(entry!(0x00ed_c815, glue::write_finally(u32)))
         .common()
-        .inputs(&[Input::Word])
+        .inputs(&[Input::Of(HANDLES)])
         .setup(|e, case| {
             glue_world(e);
             case.words()
@@ -4057,7 +4373,7 @@ fn write_finally() {
 fn lseeki64_finally() {
     Diff::new(entry!(0x00ee_213b, glue::lseeki64_finally(u32)))
         .common()
-        .inputs(&[Input::Word])
+        .inputs(&[Input::Of(HANDLES)])
         .setup(|e, case| {
             glue_world(e);
             case.words()
@@ -4159,10 +4475,7 @@ fn setlocale_finally() {
         .assert_same();
 }
 
-/// `__sopen_helper`'s `__finally` block: no unlock, an unlock, and an unlock after an error that
-/// clears the handle's `FOPEN` bit, for handles in the first and second block, the last entry of
-/// one, and a negative one (the block before the table). Every handle starts open, so the clear
-/// shows.
+/// `__sopen_helper`'s `__finally` block: [`HELPER_FINALLY`].
 #[test]
 fn sopen_helper_finally() {
     Diff::new(entry!(
@@ -4170,26 +4483,49 @@ fn sopen_helper_finally() {
         glue::sopen_helper_finally(u32, u32, u32)
     ))
     .common()
-    .inputs(&[
-        Input::Of(&[0, 1, 0x8000_0000]),
-        Input::Of(&[0, 1, 0xffff_fff5]),
-        Input::Of(&[0, 3, 0x1f, 0x20, 0x23, 0x3f, 0xffff_ffff]),
-    ])
-    .setup(|e, case| {
-        glue_world(e);
-        e.mem.set_u32(0x0127_095c, BLOCKS + 0x1000);
-        e.mem.set_u32(0x0127_0960, BLOCKS);
-        e.mem.set_u32(0x0127_0964, BLOCKS + 0x800);
-        for block in [BLOCKS, BLOCKS + 0x800, BLOCKS + 0x1000] {
-            for entry in 0..0x20 {
-                e.mem.set_u8(block + 0x40 * entry + 4, 0xff);
-            }
-        }
-        e.mem.set_u32(OUT + 0x200, case.word(2));
-        vec![case.word(0), case.word(1), OUT + 0x200]
-    })
+    .inputs(HELPER_FINALLY)
+    .setup(helper_finally)
     .run()
     .assert_same();
+}
+
+/// `_wsopen_helper`'s `__finally` block: [`HELPER_FINALLY`].
+#[test]
+fn wsopen_helper_finally() {
+    Diff::new(entry!(
+        0x00ee_58ad,
+        glue::wsopen_helper_finally(u32, u32, u32)
+    ))
+    .common()
+    .inputs(HELPER_FINALLY)
+    .setup(helper_finally)
+    .run()
+    .assert_same();
+}
+
+/// An open helper's `__finally` block: no unlock, an unlock, and an unlock after an error that
+/// clears the handle's `FOPEN` bit, for handles in the first and second block, the last entry of
+/// one, and a negative one (the block before the table). Every handle starts open, so the clear
+/// shows.
+const HELPER_FINALLY: &[Input] = &[
+    Input::Of(&[0, 1, 0x8000_0000]),
+    Input::Of(&[0, 1, 0xffff_fff5]),
+    Input::Of(&[0, 3, 0x1f, 0x20, 0x23, 0x3f, 0xffff_ffff]),
+];
+
+/// [`HELPER_FINALLY`]' set-up.
+fn helper_finally(e: &mut Engine, case: &Case) -> Vec<u32> {
+    glue_world(e);
+    e.mem.set_u32(0x0127_095c, BLOCKS + 0x1000);
+    e.mem.set_u32(0x0127_0960, BLOCKS);
+    e.mem.set_u32(0x0127_0964, BLOCKS + 0x800);
+    for block in [BLOCKS, BLOCKS + 0x800, BLOCKS + 0x1000] {
+        for entry in 0..0x20 {
+            e.mem.set_u8(block + 0x40 * entry + 4, 0xff);
+        }
+    }
+    e.mem.set_u32(OUT + 0x200, case.word(2));
+    vec![case.word(0), case.word(1), OUT + 0x200]
 }
 
 /// The word cleared before a Watson report, whatever its caller pushes.
@@ -4228,12 +4564,6 @@ fn eh_vector_copy_constructor_iterator() {
             e.mem.set_u32(a[0], w ^ 0x0101_0101);
             ret(a[0])
         });
-        e.register(0x00ec_5f70, |e, a| {
-            for w in a {
-                log(e, 0x5f70, *w);
-            }
-            ret(0)
-        });
         vec![
             OUT + 0x100,
             PAGE + 0x100,
@@ -4247,7 +4577,8 @@ fn eh_vector_copy_constructor_iterator() {
     .assert_same();
 }
 
-/// The iterator's `__finally` block: `__ArrayUnwind` of the elements made unless the loop was done.
+/// The iterator's `__finally` block: `__ArrayUnwind` (the family's) of the elements made unless the
+/// loop was done, the destructor logging each element.
 #[test]
 fn eh_vector_copy_constructor_finally() {
     Diff::new(entry!(
@@ -4263,10 +4594,8 @@ fn eh_vector_copy_constructor_finally() {
     ])
     .setup(|e, case| {
         glue_world(e);
-        e.register(0x00ec_5f70, |e, a| {
-            for w in a {
-                log(e, 0x5f70, *w);
-            }
+        e.register(DTOR, |e, a| {
+            log(e, DTOR, a[0]);
             ret(0)
         });
         vec![case.word(0), case.word(1), case.word(2), case.word(3), DTOR]
@@ -4275,10 +4604,11 @@ fn eh_vector_copy_constructor_finally() {
     .assert_same();
 }
 
+/// `__strupr_s`, with `__strupr_s_l` (a member, compared in `misc3`) standing in.
 #[test]
 fn strupr_s() {
     Diff::new(entry!(0x00ec_bc5b, glue::strupr_s(u32, u32) -> u32))
-        .common()
+        .by_address()
         .inputs(&[Input::Word, Input::Word])
         .setup(|e, case| {
             glue_world(e);
@@ -4400,15 +4730,15 @@ fn cinit() {
                 log(e, INIT_B, 0);
                 answer(e, 0)
             });
-            e.register(0x00ed_248e, |e, _| {
-                log(e, 0x248e, 0);
-                ret(0)
-            });
-            // `_atexit` (`00ec658f`) is a CRT native: `__onexit` logs the function it is handed
-            // and answers it (stored).
-            e.register(0x00ec_6553, |e, a| {
-                log(e, 0x6553, a[0]);
-                ret(a[0])
+            // `_atexit` and `__onexit` (`00ec658f`, `00ec6553`) are CRT natives: the exit table
+            // (its start and end, unencoded through the thread block's null pointers) is an empty
+            // block of 0x80 bytes whose size `_msize` answers, and the function is stored in it.
+            let table = e.mem.alloc(0x80);
+            e.mem.set_u32(0x0127_1a8c, table);
+            e.mem.set_u32(0x0127_1a88, table);
+            e.register(0x00ec_d31f, |e, a| {
+                log(e, 0xd31f, a[0]);
+                ret(0x80)
             });
             vec![case.word(0)]
         })
@@ -4435,7 +4765,9 @@ fn exit() {
         .assert_same();
 }
 
-/// The stdio terminator: `_fcloseall` only when the byte is set; the table freed, null or not.
+/// The stdio terminator: `_flushall` (a CRT native, over no streams), `_fcloseall` only when the
+/// byte is set (the family's, closing nothing: no streams past the standard three); the table freed,
+/// null or not.
 #[test]
 fn end_stdio() {
     Diff::new(entry!(0x00ec_dffb, glue::end_stdio()))
@@ -4446,14 +4778,6 @@ fn end_stdio() {
             e.mem.set_u8(0x0126_fde0, case.word(0) as u8);
             e.mem.set_u32(0x0126_fde1, 0xffff_ffff);
             e.mem.set_u32(0x0127_0a70, case.word(1));
-            e.register(0x00ec_dac3, |e, _| {
-                log(e, 0xdac3, 0);
-                ret(0)
-            });
-            e.register(0x00ed_f400, |e, _| {
-                log(e, 0xf400, 0);
-                ret(0)
-            });
             e.register(0x00ec_d291, |e, a| {
                 log(e, 0xd291, a[0]);
                 ret(0)
@@ -4616,12 +4940,14 @@ fn lc_handle_func() {
 /// no new info, `__setlocale_nolock` failing or not, and the thread's `_ownlocale` and the global
 /// status keeping the global locale or not. `strcmp`, `memcpy`, `___updatetlocinfo`,
 /// `__updatetlocinfoEx_nolock`, the reference walks (`___addlocaleref`, `___removelocaleref`) and
-/// `___freetlocinfo` run in this family, with `InterlockedIncrement`, `InterlockedDecrement` and
-/// `free` logging what they are given; the rest of the locale machinery is stood in.
+/// `___freetlocinfo` run, with `InterlockedIncrement`, `InterlockedDecrement` and `free` logging
+/// what they are given; the rest of the locale machinery (`__copytlocinfo_nolock`,
+/// `__setlocale_nolock` and `sync_legacy_variables_lk`, members compared in `locale2`) is stood in,
+/// so the family goes by address.
 #[test]
 fn setlocale() {
     Diff::new(entry!(0x00ed_036e, glue::setlocale(u32, u32) -> u32))
-        .common()
+        .by_address()
         .max_cases(512)
         .inputs(&[
             Input::Of(&[0, 2, 5, 6, 0xffff_ffff]),

@@ -6,22 +6,27 @@
 //! with every exception masked (`00ed2795`), runs `FSQRT` and jumps to `__math_exit`, which finds the
 //! precision exception masked and its flag set and reports error type 8 (inexact) through
 //! `__startOneArgErrorHandling` and `__87except`; `__handle_exc` sees the exception masked and
-//! answers that it is handled; `_ctrlfp` loads the word back. The precision flag is taken as set: the
-//! engine keeps no x87 status word, and the flag is sticky and set by nearly every x87 result.
+//! answers that it is handled; `_ctrlfp` loads the word back. The precision flag is the status word's
+//! as [`engine_core::x87`] keeps it: sticky, raised by an inexact `FSQRT` ([`x87_fsqrt64`]) and the
+//! other instructions.
 //!
-//! That report changes nothing but the control word, which it loads back, so a square root that gives
-//! a number (a finite non-negative argument, or -0) is computed in place by the two entries
-//! ([`root_in_place`]): the same root and the same word, with none of the ten calls. Only the domain
-//! errors and the NaNs take the body and the machinery.
+//! That report changes nothing but the control word, which it loads back (the flag it raises again is
+//! already set), so a square root that gives a number (a finite non-negative argument, or -0) is
+//! computed in place by the two entries ([`root_in_place`]): the same root, the same word and the same
+//! flag, with none of the ten calls. Only the domain errors and the NaNs take the body and the
+//! machinery.
 
-use super::{low_byte, low_half, low_word, signed, unsigned, words, FAMILY, SSE2_AVAILABLE};
+use super::{
+    low_byte, low_half, low_word, signed, threads, unsigned, words, FAMILY, SSE2_AVAILABLE,
+};
 use engine_core::abi::{Ret, RetVal};
 use engine_core::typed::leaf;
 use engine_core::units::crt::{set_x87_control_word, x87_control_word};
 use engine_core::x87::{
-    fistp_chop, x87_add, x87_fistp64, x87_fsub, x87_load64, x87_mul, x87_sqrt, X87Ext,
+    fistp_chop, x87_add, x87_fistp64, x87_fsqrt64, x87_fsub, x87_load64, x87_mul,
+    x87_precision_flag, X87Ext,
 };
-use engine_core::{args, typed_call, Engine, Ptr};
+use engine_core::{typed_call, Engine, Ptr};
 
 /// The control word every x87 path compares with (`CMP word ptr [ESP], 0x27f`).
 const PLAIN_CONTROL_WORD: u16 = 0x027f;
@@ -62,19 +67,8 @@ const ERANGE: u32 = 0x22;
 /// The sign bit of a double.
 const SIGN: u64 = 1 << 63;
 
-/// Callees outside the family: `__raise_exc_ex`, `__getptd_noexit`, `_getptd`, `__cintrindisp2`,
-/// `floor`'s x87 body and `___libm_error_support`.
-const RAISE_EXC_EX: u32 = 0x00ed_5255;
-const GETPTD_NOEXIT: u32 = 0x00ed_1165;
-const GETPTD: u32 = 0x00ed_11de;
-const CINTRINDISP2: u32 = 0x00ed_6070;
-const FLOOR_X87: u32 = 0x00ed_4563;
-const LIBM_ERROR_SUPPORT: u32 = 0x00ed_429f;
-/// `fabs`'s callees: `__sptype`, `__handle_qnan1` and `__except1`; the word it loads with every
-/// exception masked, its operation code (`_FpCodeFabs`) and the double 1.0 (`01012070`).
-const SPTYPE: u32 = 0x00ed_5981;
-const HANDLE_QNAN1: u32 = 0x00ed_5837;
-const EXCEPT1: u32 = 0x00ed_588c;
+/// `fabs`'s word that masks every exception, its operation code (`_FpCodeFabs`) and the double 1.0
+/// (`01012070`).
 const FABS_CONTROL_WORD: u32 = 0x133f;
 const FABS_OPERATION: u32 = 0x15;
 const FABS_ONE: u32 = 0x0101_2070;
@@ -106,7 +100,7 @@ impl RetVal for EaxSt0 {
 
 /// `FLD tbyte` of an extended NaN or infinity, as the engine's double holds it: the sign kept, the
 /// significand without its integer bit as the fraction.
-fn extended_special(e: &Engine, at: u32) -> f64 {
+pub(super) fn extended_special(e: &Engine, at: u32) -> f64 {
     let significand = e.mem.u64(at);
     let sign_exponent = e.mem.u16(at + 8);
     assert!(
@@ -119,7 +113,7 @@ fn extended_special(e: &Engine, at: u32) -> f64 {
 
 /// `FLDCW` of the saved word unless it is `0x027f` (`00ed281e`).
 #[inline(always)]
-fn restore_control_word(e: &mut Engine, saved: u16) {
+pub(super) fn restore_control_word(e: &mut Engine, saved: u16) {
     if saved != PLAIN_CONTROL_WORD {
         set_x87_control_word(e, saved);
     }
@@ -190,7 +184,7 @@ fn root_in_place(e: &mut Engine, x: f64, high: u32) -> f64 {
         set_x87_control_word(e, (saved & 0x300) | 0x7f);
     }
     let root = if high & 0x8000_0000 == 0 {
-        x87_sqrt(x)
+        x87_fsqrt64(x)
     } else {
         x
     };
@@ -226,7 +220,7 @@ pub fn sqrt_body(e: &mut Engine, zf: bool, st0: f64, low: u32, high: u32) -> f64
             );
         }
         if high & 0x8000_0000 == 0 {
-            return sqrt_exit(e, saved, x87_sqrt(st0), low, high);
+            return sqrt_exit(e, saved, x87_fsqrt64(st0), low, high);
         }
         if high & 0x7fff_ffff == 0 && low == 0 {
             return sqrt_exit(e, saved, st0, low, high);
@@ -310,8 +304,9 @@ pub fn fload_with_fb(e: &mut Engine, _unused: u32, at: Ptr) -> EaxSt0 {
 // Typed from 00ed282b
 /// `__math_exit`: `EDX` the operation, `ECX` the name, `ST0` the result, then the stack: the saved
 /// control word, the body's return address and the argument. A word of `0x027f` returns `ST0`; a
-/// word with the precision exception unmasked is loaded back and `ST0` returned; otherwise (the flag
-/// taken as set) the result is reported as inexact, type 8.
+/// word with the precision exception unmasked, or the status word's precision flag clear (`FSTSW AX;
+/// AND AX, 0x20` at `00ed283b`), is loaded back and `ST0` returned; otherwise the result is reported
+/// as inexact, type 8.
 #[allow(clippy::too_many_arguments)]
 pub fn math_exit(
     e: &mut Engine,
@@ -327,7 +322,7 @@ pub fn math_exit(
     if word == PLAIN_CONTROL_WORD {
         return st0;
     }
-    if word & 0x20 == 0 {
+    if word & 0x20 == 0 || !x87_precision_flag() {
         set_x87_control_word(e, word);
         return st0;
     }
@@ -564,8 +559,12 @@ pub fn handle_exc(e: &mut Engine, flags: u32, result: Ptr, control: u32) -> i32 
 // Typed from 00ed5531
 /// `__raise_exc`, cdecl, six words: `__raise_exc_ex` with them and a seventh of 0.
 pub fn raise_exc(e: &mut Engine, a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
-    e.call(RAISE_EXC_EX, &args![a0, a1, a2, a3, a4, a5, 0u32])
-        .u32()
+    typed_call!(
+        FAMILY,
+        0x00ed_5255,
+        super::misc3::raise_exc_ex(e, a0, a1, a2, a3, a4, a5, 0u32)
+    );
+    0
 }
 
 // Typed from 00ed5763
@@ -658,7 +657,7 @@ pub fn set_exp(_e: &mut Engine, x: f64, exponent: i32) -> f64 {
 /// `_errno`, cdecl: the address of the thread's `errno` (`+8` of its data block from
 /// `__getptd_noexit`), or the static slot `011c18c0` without a block.
 pub fn errno(e: &mut Engine) -> Ptr {
-    let block = e.call(GETPTD_NOEXIT, &args![]).u32();
+    let block = typed_call!(FAMILY, 0x00ed_1165, threads::getptd_noexit(e));
     if block == 0 {
         Ptr::new(ERRNO_FALLBACK)
     } else {
@@ -722,7 +721,7 @@ pub fn ftol2_x87(_e: &mut Engine, value: f64) -> u64 {
 
 /// Whether the SSE2 math bodies run: `__use_sse2_mathfcns` set, `MXCSR` and the x87 control word
 /// with every exception masked (the entries' three tests, in order).
-fn sse2_math_available(e: &mut Engine) -> bool {
+pub(super) fn sse2_math_available(e: &mut Engine) -> bool {
     e.global::<u32>(USE_SSE2_MATHFCNS) != 0
         && MXCSR & 0x1f80 == 0x1f80
         && x87_control_word(e) & 0x7f == 0x7f
@@ -736,7 +735,7 @@ fn sse2_math_available(e: &mut Engine) -> bool {
 /// beyond, the value as it is, a NaN first reported to `___libm_error_support`.
 pub fn floor(e: &mut Engine, x: f64) -> f64 {
     if !sse2_math_available(e) {
-        return e.call(FLOOR_X87, &args![x]).f64();
+        return typed_call!(FAMILY, 0x00ed_4563, super::math_b::floor_x87(e, x));
     }
     let bits = x.to_bits();
     let base = e.mem.u64(FLOOR_SHIFT_BASE);
@@ -788,7 +787,11 @@ fn floor_out_of_range(e: &mut Engine, x: f64) -> f64 {
     }
     e.with_stack(8, |e, slot| {
         e.mem.set_u64(slot.addr(), x.to_bits());
-        e.call(LIBM_ERROR_SUPPORT, &args![slot, slot, slot, FLOOR_ERROR]);
+        typed_call!(
+            FAMILY,
+            0x00ed_429f,
+            super::math_b::libm_error_support(e, slot, slot, slot, FLOOR_ERROR)
+        );
         x87_load64(e.mem.u64(slot.addr()))
     })
 }
@@ -813,7 +816,8 @@ pub fn fabs(e: &mut Engine, x: f64) -> f64 {
         return x87_load64(bits & !SIGN);
     }
     let loaded = x87_load64(bits);
-    match e.call(SPTYPE, &args![loaded]).i32() {
+    let (low, high) = words(loaded.to_bits());
+    match typed_call!(FAMILY, 0x00ed_5981, super::math_b::sptype(e, low, high)) {
         1 => {
             typed_call!(leaf::FAMILY, 0x00ed_5abb, leaf::ctrlfp(e, saved, 0xffffu32));
             loaded
@@ -822,16 +826,18 @@ pub fn fabs(e: &mut Engine, x: f64) -> f64 {
             typed_call!(leaf::FAMILY, 0x00ed_5abb, leaf::ctrlfp(e, saved, 0xffffu32));
             -loaded
         }
-        3 => e
-            .call(HANDLE_QNAN1, &args![FABS_OPERATION, loaded, saved])
-            .f64(),
+        3 => typed_call!(
+            FAMILY,
+            0x00ed_5837,
+            super::math_b::handle_qnan1(e, FABS_OPERATION, loaded, saved)
+        ),
         _ => {
             let plus_one = x87_add(loaded, e.global::<f64>(FABS_ONE));
-            e.call(
-                EXCEPT1,
-                &args![8u32, FABS_OPERATION, loaded, plus_one, saved],
+            typed_call!(
+                FAMILY,
+                0x00ed_588c,
+                super::math_b::except1(e, 8u32, FABS_OPERATION, loaded, plus_one, saved)
             )
-            .f64()
         }
     }
 }
@@ -854,7 +860,11 @@ pub fn finite(_e: &mut Engine, _low: u32, high: u32) -> u32 {
 /// `_CIfmod`, `y` in `ST1` and `x` in `ST0`: `fmod`'s descriptor (`011c18e0`) and a jump to
 /// `__cintrindisp2`.
 pub fn ci_fmod(e: &mut Engine, y: f64, x: f64) -> f64 {
-    e.call(CINTRINDISP2, &args![FMOD_DESCRIPTOR, y, x]).f64()
+    typed_call!(
+        FAMILY,
+        0x00ed_6070,
+        super::math_b::cintrindisp2(e, FMOD_DESCRIPTOR, y, x)
+    )
 }
 
 // Typed from 00ecc300
@@ -917,7 +927,7 @@ pub fn aulldiv(
 /// `rand`: the thread's state (`_getptd` +0x14) becomes `state * 0x343fd + 0x269ec3`, and its bits
 /// 16 to 30 are answered.
 pub fn rand(e: &mut Engine) -> i32 {
-    let ptd = e.call(GETPTD, &args![]).u32();
+    let ptd = typed_call!(FAMILY, 0x00ed_11de, threads::getptd(e));
     let at = ptd.wrapping_add(0x14);
     let state = e.mem.u32(at).wrapping_mul(0x343fd).wrapping_add(0x26_9ec3);
     e.mem.set_u32(at, state);
@@ -927,6 +937,6 @@ pub fn rand(e: &mut Engine) -> i32 {
 // Typed from 00ecada6
 /// `srand`, cdecl: the seed stored as the thread's state (`_getptd` +0x14).
 pub fn srand(e: &mut Engine, seed: u32) {
-    let ptd = e.call(GETPTD, &args![]).u32();
+    let ptd = typed_call!(FAMILY, 0x00ed_11de, threads::getptd(e));
     e.mem.set_u32(ptd.wrapping_add(0x14), seed);
 }

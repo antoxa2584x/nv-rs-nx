@@ -1,6 +1,7 @@
 //! The C runtime's start-up and exit, and its errors: `atexit` and the exit path (`doexit`,
-//! `__exit`, `_amsg_exit`, `___crtExitProcess`), the invalid-parameter report, `_doserrno` and
-//! the Windows error table, the stack probe, the vector destructor iterator and `_time64` (LIBCMT's
+//! `__exit`, `_amsg_exit`, `___crtExitProcess`), the invalid-parameter report and
+//! `_invalid_parameter_noinfo`, `_doserrno` and the Windows error table, the stack probe, the
+//! vector destructor iterator and `_time64` (LIBCMT's
 //! `crt0dat.c`, `onexit.c`, `invarg.c`, `dosmap.c`, `time64.c`). `_dosmaperr`, `operator new` and
 //! `__freea` are `crt_c.rs`, `crt_a.rs` and `crt_e.rs`'s.
 //!
@@ -20,8 +21,7 @@
 use super::{low_byte, low_word, math, signed, unsigned, FAMILY};
 use engine_core::{args, entry, typed_call, AbiFn, Engine, Ptr};
 
-/// `__onexit` (`00ec6553`), `_msize` (`00ecd31f`) and `__realloc_crt` (`00ed0d70`), cdecl.
-const ONEXIT: u32 = 0x00ec_6553;
+/// `_msize` (`00ecd31f`) and `__realloc_crt` (`00ed0d70`), cdecl.
 const MSIZE: u32 = 0x00ec_d31f;
 const REALLOC_CRT: u32 = 0x00ed_0d70;
 /// The start and the end (one past the last word) of the table of exit functions, both kept
@@ -34,17 +34,13 @@ const ONEXIT_END: u32 = 0x0127_1a88;
 const INVALID_PARAMETER_HANDLER: u32 = 0x0126_fd9c;
 const INVOKE_WATSON: u32 = 0x00ec_7b08;
 
-/// `__getptd_noexit` (`00ed1165`, no arguments), the static `_doserrno` for a thread without a
-/// CRT data block, and the `errtable` of (Windows error, `errno`) pairs (45 of them).
-const GETPTD_NOEXIT: u32 = 0x00ed_1165;
+/// The static `_doserrno` for a thread without a CRT data block, and the `errtable` of (Windows
+/// error, `errno`) pairs (45 of them).
 const DOSERRNO_FALLBACK: u32 = 0x011c_18c4;
 const ERROR_TABLE: u32 = 0x011c_1758;
 const ERROR_TABLE_ROWS: u32 = 0x2d;
 
-/// `_FF_MSGBANNER` (`00ed2ab7`), `_NMSG_WRITE` (`00ed290c`, the message number) and the encoded
-/// exit routine `_amsg_exit` ends in (`011c19c0`).
-const FF_MSGBANNER: u32 = 0x00ed_2ab7;
-const NMSG_WRITE: u32 = 0x00ed_290c;
+/// The encoded exit routine `_amsg_exit` ends in (`011c19c0`).
 const ENCODED_EXIT: u32 = 0x011c_19c0;
 
 /// `ExitProcess`'s import (`00fdf0ec`).
@@ -158,7 +154,11 @@ pub fn onexit_nolock(e: &mut Engine, function: u32) -> u32 {
 /// `_atexit`, cdecl, a function: `__onexit(function)`, and 0 when that answers it (nonzero), -1
 /// when it answers 0.
 pub fn atexit(e: &mut Engine, function: Ptr) -> i32 {
-    let stored = e.call(ONEXIT, &args![function.addr()]).u32();
+    let stored = typed_call!(
+        FAMILY,
+        0x00ec_6553,
+        super::exit_heap::onexit(e, function.addr())
+    );
     if stored != 0 {
         0
     } else {
@@ -195,6 +195,16 @@ pub fn fn_00ec7c30(
     );
 }
 
+// Typed from 00ec7c56
+/// `_invalid_parameter_noinfo`, cdecl, no arguments: the invalid-parameter report with five zeros.
+pub fn invalid_parameter_noinfo(e: &mut Engine) {
+    typed_call!(
+        FAMILY,
+        0x00ec_7c30,
+        fn_00ec7c30(e, 0u32, 0u32, 0u32, 0u32, 0u32)
+    );
+}
+
 // Typed from 00ec85a1
 /// `_get_errno_from_oserr`, cdecl: the `errno` for a Windows error: the table's (45 pairs);
 /// errors 0x13 to 0x24 give `EACCES` (0xd), errors 0xbc to 0xca `ENOEXEC` (8), anything else
@@ -219,7 +229,7 @@ pub fn get_errno_from_oserr(e: &mut Engine, code: u32) -> u32 {
 /// `__doserrno`, cdecl: the address of the thread's `_doserrno` (+0xc of its CRT data block,
 /// `__getptd_noexit`), or the static one without a block.
 pub fn doserrno(e: &mut Engine) -> Ptr {
-    let block = e.call(GETPTD_NOEXIT, &args![]).u32();
+    let block = typed_call!(FAMILY, 0x00ed_1165, super::threads::getptd_noexit(e));
     if block == 0 {
         Ptr::new(DOSERRNO_FALLBACK)
     } else {
@@ -277,8 +287,8 @@ pub fn time64(e: &mut Engine, out: Ptr) -> u64 {
 /// `_amsg_exit`, cdecl: run-time error number: the banner and the message, then the decoded exit
 /// routine with 0xFF.
 pub fn amsg_exit(e: &mut Engine, number: u32) {
-    e.call(FF_MSGBANNER, &args![]);
-    e.call(NMSG_WRITE, &args![number]);
+    typed_call!(FAMILY, 0x00ed_2ab7, super::threads::ff_msgbanner(e));
+    typed_call!(FAMILY, 0x00ed_290c, super::threads::nmsg_write(e, number));
     let encoded = e.mem.u32(ENCODED_EXIT);
     let exit = typed_call!(
         FAMILY,
@@ -433,6 +443,7 @@ pub(crate) fn funcs() -> Vec<(u32, AbiFn)> {
         entry!(0x00ec_6468, onexit_nolock(u32) -> u32),
         entry!(0x00ec_658f, atexit(Ptr) -> i32),
         entry!(0x00ec_7c30, fn_00ec7c30(u32, u32, u32, u32, u32)),
+        entry!(0x00ec_7c56, invalid_parameter_noinfo()),
         entry!(0x00ec_85a1, get_errno_from_oserr(u32) -> u32),
         entry!(0x00ec_85f6, doserrno() -> Ptr),
         entry!(0x00ec_8660, alloca_probe(u32, u32) -> u32),

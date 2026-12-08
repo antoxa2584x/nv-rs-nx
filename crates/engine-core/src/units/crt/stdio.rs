@@ -15,6 +15,13 @@ const IMPORT_READ_FILE: u32 = 0x00fd_f080;
 const FSOPEN: u32 = 0x00ec_9983;
 const FILBUF: u32 = 0x00ed_c81f;
 const MALLOC_CRT: u32 = 0x00ed_0cdf;
+/// `free` (`00ecd291`, overridable), `_lseek` (`00edd07e`), `_ftell_nolock` (`00ecb3c5`),
+/// `_fseek_nolock` (`00ecb5d0`) and `fread_s` (`00ecb312`), cdecl, called by address.
+const FREE: u32 = 0x00ec_d291;
+const LSEEK: u32 = 0x00ed_d07e;
+const FTELL_NOLOCK: u32 = 0x00ec_b3c5;
+const FSEEK_NOLOCK: u32 = 0x00ec_b5d0;
+const FREAD_S: u32 = 0x00ec_b312;
 /// The UTF-8 trail-byte counts by lead byte (`011c2790`, 256 bytes: 0 for 0x00-0xbf and
 /// 0xf8-0xff, 1 for 0xc0-0xdf, 2 for 0xe0-0xef, 3 for 0xf0-0xf7; read in Ghidra), which
 /// `_read_nolock` reads for a UTF-8 file.
@@ -219,7 +226,7 @@ pub fn read(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 {
         invalid_parameter_zeros(e);
         return -1;
     }
-    lock_fhandle(e, handle);
+    e.call(0x00ee_2ebc, &args![handle]);
     let result = if e.mem.u8(ioinfo(e, handle) + 4) & 1 != 0 {
         e.call(READ_NOLOCK, &args![handle, buffer, count]).i32()
     } else {
@@ -227,7 +234,7 @@ pub fn read(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 {
         set_doserrno(e, 0);
         -1
     };
-    unlock_fhandle(e, handle);
+    e.call(0x00ee_2f5c, &args![handle]);
     result
 }
 
@@ -349,7 +356,7 @@ pub fn read_nolock(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 
                 set_doserrno(e, 8);
                 return -1;
             }
-            let position = lseeki64_nolock(e, handle, 0, 0, 1);
+            let position = e.call(0x00ee_1fa7, &args![handle, 0u32, 0u32, 1u32]).u64();
             let entry = ioinfo(e, handle);
             e.mem.set_u32(entry + 0x28, position as u32);
             e.mem.set_u32(entry + 0x2c, (position >> 32) as u32);
@@ -373,7 +380,7 @@ pub fn read_nolock(e: &mut Engine, handle: u32, buffer: Ptr, count: u32) -> i32 
         )
     });
     if work != buffer {
-        free(e, Ptr::new(work));
+        e.call(FREE, &args![work]);
     }
     if result == -2 {
         total as i32
@@ -520,7 +527,10 @@ fn read_into(
             e.mem.set_u8(to, 0xa);
             to = to.wrapping_add(1);
         } else {
-            lseeki64_nolock(e, handle, 0xffff_ffff, 0xffff_ffff, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, 0xffff_ffffu32, 0xffff_ffffu32, 1u32],
+            );
             if peek != 0xa {
                 e.mem.set_u8(to, 0xd);
                 to = to.wrapping_add(1);
@@ -575,7 +585,10 @@ fn read_into(
         } else {
             // NEG EAX; CDQ: the distance back as a signed 64-bit value.
             let back = (length as u32).wrapping_neg();
-            lseeki64_nolock(e, handle, back, ((back as i32) >> 31) as u32, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, back, ((back as i32) >> 31) as u32, 1u32],
+            );
             last
         }
     };
@@ -662,7 +675,10 @@ fn read_text_utf16(
             e.mem.set_u16(to, 0xa);
             to = to.wrapping_add(2);
         } else {
-            lseeki64_nolock(e, handle, 0xffff_fffe, 0xffff_ffff, 1);
+            e.call(
+                0x00ee_1fa7,
+                &args![handle, 0xffff_fffeu32, 0xffff_ffffu32, 1u32],
+            );
             if peek != 0xa {
                 e.mem.set_u16(to, 0xd);
                 to = to.wrapping_add(2);
@@ -737,7 +753,7 @@ pub fn lseek(e: &mut Engine, handle: u32, offset: u32, origin: u32) -> u32 {
         invalid_parameter_zeros(e);
         return 0xffff_ffff;
     }
-    lock_fhandle(e, handle);
+    e.call(0x00ee_2ebc, &args![handle]);
     let result = if e.mem.u8(ioinfo(e, handle) + 4) & 1 != 0 {
         e.call(LSEEK_NOLOCK, &args![handle, offset, origin]).u32()
     } else {
@@ -745,7 +761,7 @@ pub fn lseek(e: &mut Engine, handle: u32, offset: u32, origin: u32) -> u32 {
         set_doserrno(e, 0);
         0xffff_ffff
     };
-    unlock_fhandle(e, handle);
+    e.call(0x00ee_2f5c, &args![handle]);
     result
 }
 
@@ -775,7 +791,7 @@ pub fn ftell_nolock(e: &mut Engine, stream: Ptr) -> u32 {
     if (e.mem.u32(s + 4) as i32) < 0 {
         e.mem.set_u32(s + 4, 0);
     }
-    let mut position = lseek(e, handle, 0, 1);
+    let mut position = e.call(LSEEK, &args![handle, 0u32, 1u32]).u32();
     if (position as i32) < 0 {
         return 0xffff_ffff;
     }
@@ -810,7 +826,7 @@ pub fn ftell_nolock(e: &mut Engine, stream: Ptr) -> u32 {
         } else {
             let mut read = ptr.wrapping_sub(base).wrapping_add(count);
             if e.mem.u8(ioinfo(e, handle) + 4) & 0x80 != 0 {
-                if lseek(e, handle, 0, 2) == position {
+                if e.call(LSEEK, &args![handle, 0u32, 2u32]).u32() == position {
                     let start = e.mem.u32(s + 8);
                     let end = read.wrapping_add(start);
                     let mut at = start;
@@ -824,7 +840,7 @@ pub fn ftell_nolock(e: &mut Engine, stream: Ptr) -> u32 {
                         read = read.wrapping_add(1);
                     }
                 } else {
-                    if (lseek(e, handle, position, 0) as i32) < 0 {
+                    if (e.call(LSEEK, &args![handle, position, 0u32]).u32() as i32) < 0 {
                         return 0xffff_ffff;
                     }
                     let flag = e.mem.u32(s + 0xc);
@@ -856,7 +872,7 @@ pub fn ftell(e: &mut Engine, stream: Ptr) -> u32 {
         return 0xffff_ffff;
     }
     e.call(LOCK_FILE, &args![stream]);
-    let result = ftell_nolock(e, stream);
+    let result = e.call(FTELL_NOLOCK, &args![stream]).u32();
     e.call(UNLOCK_FILE, &args![stream]);
     result
 }
@@ -879,7 +895,7 @@ pub fn fseek_nolock(e: &mut Engine, stream: Ptr, offset: u32, origin: u32) -> u3
     let mut offset = offset;
     let mut origin = origin;
     if origin == 1 {
-        offset = offset.wrapping_add(ftell_nolock(e, stream));
+        offset = offset.wrapping_add(e.call(FTELL_NOLOCK, &args![stream]).u32());
         origin = 0;
     }
     e.call(FLUSH, &args![s]);
@@ -890,7 +906,7 @@ pub fn fseek_nolock(e: &mut Engine, stream: Ptr, offset: u32, origin: u32) -> u3
         e.mem.set_u32(s + 0x18, 0x200);
     }
     let handle = e.call(FILENO, &args![s]).u32();
-    let position = lseek(e, handle, offset, origin);
+    let position = e.call(LSEEK, &args![handle, offset, origin]).u32();
     u32::from(position != 0xffff_ffff).wrapping_sub(1)
 }
 
@@ -907,7 +923,7 @@ pub fn fseek(e: &mut Engine, stream: Ptr, offset: u32, origin: u32) -> u32 {
         return 0xffff_ffff;
     }
     e.call(LOCK_FILE, &args![stream]);
-    let result = fseek_nolock(e, stream, offset, origin);
+    let result = e.call(FSEEK_NOLOCK, &args![stream, offset, origin]).u32();
     e.call(UNLOCK_FILE, &args![stream]);
     result
 }
@@ -1087,7 +1103,11 @@ pub fn fread_s(
 /// `fread` (LIBCMT/fread.c, engine map), cdecl: (destination, element size, count, stream):
 /// `fread_s` with the destination size -1.
 pub fn fread(e: &mut Engine, destination: Ptr, element: u32, count: u32, stream: Ptr) -> u32 {
-    fread_s(e, destination, 0xffff_ffff, element, count, stream)
+    e.call(
+        FREAD_S,
+        &args![destination, 0xffff_ffffu32, element, count, stream],
+    )
+    .u32()
 }
 
 // Translated from 00ec9d4a (disassembled, FalloutNV.exe 1.4.0.525)

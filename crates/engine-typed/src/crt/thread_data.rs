@@ -46,27 +46,13 @@ const EXIT_QUICK: u32 = 0x00ec_cedb;
 /// stores its word at `0126fd9c`.
 const INITP_SLOT_FD9C: u32 = 0x00ec_7af9;
 
-/// `_getptd` (`00ed11de`, no arguments): the calling thread's block.
-const GETPTD: u32 = 0x00ed_11de;
-/// `_lock` and `_unlock` (`00eddf39`, `00edde5f`, cdecl: lock number).
-const LOCK: u32 = 0x00ed_df39;
-const UNLOCK: u32 = 0x00ed_de5f;
 /// The locale lock and the multibyte-info lock.
 const LOCALE_LOCK: u32 = 0xc;
 const MBC_LOCK: u32 = 0xd;
 /// `_RT_LOCALE`, the run-time error number `_amsg_exit` (`00eccc55`) is given.
 const RT_LOCALE: u32 = 0x20;
-/// `__updatetmbcinfo` (`00ed3cdf`, no arguments).
-const UPDATE_TMBCINFO: u32 = 0x00ed_3cdf;
-/// `__mtdeletelocks` (`00edde08`), where `__mtterm` ends.
-const MT_DELETE_LOCKS: u32 = 0x00ed_de08;
 /// `free` (`00ecd291`, cdecl).
 const FREE: u32 = 0x00ec_d291;
-/// The `lconv` and `lc_time` frees (`00ee06e6` monetary, `00ee04d7` numeric, `00ee02c9` the time;
-/// cdecl, one word).
-const FREE_LCONV_MONETARY: u32 = 0x00ee_06e6;
-const FREE_LCONV_NUMERIC: u32 = 0x00ee_04d7;
-const FREE_LC_TIME: u32 = 0x00ee_02c9;
 
 /// `__globallocalestatus`: the `_ownlocale` bits that keep a thread's own locale.
 const GLOBAL_LOCALE_STATUS: u32 = 0x011c_2310;
@@ -115,7 +101,7 @@ const CATEGORY_SIZE: u32 = 0x10;
 
 /// The calling thread's block (`_getptd`).
 fn thread_block(e: &mut Engine) -> u32 {
-    e.call(GETPTD, &[]).u32()
+    typed_call!(FAMILY, 0x00ed_11de, super::threads::getptd(e))
 }
 
 // Typed from 00ec660e
@@ -149,7 +135,7 @@ pub fn locale_update(e: &mut Engine, this: u32, locale: u32) -> u32 {
     if e.mem.u32(this.wrapping_add(4)) != e.mem.u32(GLOBAL_MBC_INFO) {
         let thread = e.mem.u32(this.wrapping_add(8));
         if e.mem.u32(thread.wrapping_add(PTD_OWN_LOCALE)) & e.mem.u32(GLOBAL_LOCALE_STATUS) == 0 {
-            let mbc = e.call(UPDATE_TMBCINFO, &[]).u32();
+            let mbc = typed_call!(FAMILY, 0x00ed_3cdf, super::locale::update_tmbcinfo(e));
             e.mem.set_u32(this.wrapping_add(4), mbc);
         }
     }
@@ -218,13 +204,21 @@ pub fn freetlocinfo(e: &mut Engine, info: u32) {
             if monetary != 0 && e.mem.u32(monetary) == 0 {
                 e.call(FREE, &args![monetary]);
                 let lconv = e.mem.u32(info.wrapping_add(INFO_LCONV));
-                e.call(FREE_LCONV_MONETARY, &args![lconv]);
+                typed_call!(
+                    FAMILY,
+                    0x00ee_06e6,
+                    super::locale3::free_lconv_mon(e, lconv)
+                );
             }
             let numeric = e.mem.u32(info.wrapping_add(INFO_NUMERIC_COUNT));
             if numeric != 0 && e.mem.u32(numeric) == 0 {
                 e.call(FREE, &args![numeric]);
                 let lconv = e.mem.u32(info.wrapping_add(INFO_LCONV));
-                e.call(FREE_LCONV_NUMERIC, &args![lconv]);
+                typed_call!(
+                    FAMILY,
+                    0x00ee_04d7,
+                    super::locale3::free_lconv_num(e, lconv)
+                );
             }
             let count = e.mem.u32(info.wrapping_add(INFO_LCONV_COUNT));
             e.call(FREE, &args![count]);
@@ -254,7 +248,7 @@ pub fn freetlocinfo(e: &mut Engine, info: u32) {
     }
     let time = e.mem.u32(info.wrapping_add(INFO_TIME));
     if time != C_LC_TIME && e.mem.u32(time.wrapping_add(TIME_COUNT)) == 0 {
-        e.call(FREE_LC_TIME, &args![time]);
+        typed_call!(FAMILY, 0x00ee_02c9, super::locale3::free_lc_time(e, time));
         let time = e.mem.u32(info.wrapping_add(INFO_TIME));
         e.call(FREE, &args![time]);
     }
@@ -314,14 +308,14 @@ pub fn update_tlocinfo(e: &mut Engine) -> u32 {
         let thread = thread_block(e);
         e.mem.u32(thread.wrapping_add(PTD_LOCALE_INFO))
     } else {
-        e.call(LOCK, &args![LOCALE_LOCK]);
+        typed_call!(FAMILY, 0x00ed_df39, super::threads::lock(e, LOCALE_LOCK));
         let global = e.mem.u32(GLOBAL_LOCALE_INFO);
         let info: u32 = typed_call!(
             FAMILY,
             0x00ec_f704,
             update_tlocinfo_ex_nolock(e, thread.wrapping_add(PTD_LOCALE_INFO), global)
         );
-        e.call(UNLOCK, &args![LOCALE_LOCK]);
+        typed_call!(FAMILY, 0x00ed_de5f, super::threads::unlock(e, LOCALE_LOCK));
         info
     };
     if info == 0 {
@@ -376,7 +370,7 @@ pub fn mtterm(e: &mut Engine) {
         e.call(TLS_FREE, &args![tls_index]);
         e.mem.set_u32(TLS_INDEX, u32::MAX);
     }
-    e.call(MT_DELETE_LOCKS, &[]);
+    typed_call!(FAMILY, 0x00ed_de08, super::threads::mtdeletelocks(e));
 }
 
 // Typed from 00ed107e
@@ -415,11 +409,11 @@ pub fn initptd(e: &mut Engine, block: u32, locale: u32) {
     e.mem.set_u8(block.wrapping_add(PTD_C_BYTE_WIDE), b'C');
     e.mem
         .set_u32(block.wrapping_add(PTD_MBC_INFO), INITIAL_MBC_INFO);
-    e.call(LOCK, &args![MBC_LOCK]);
+    typed_call!(FAMILY, 0x00ed_df39, super::threads::lock(e, MBC_LOCK));
     let mbc = e.mem.u32(block.wrapping_add(PTD_MBC_INFO));
     e.call(INTERLOCKED_INCREMENT, &args![mbc]);
     typed_call!(FAMILY, 0x00ed_1153, super::crt_a::fn_00ed1153(e));
-    e.call(LOCK, &args![LOCALE_LOCK]);
+    typed_call!(FAMILY, 0x00ed_df39, super::threads::lock(e, LOCALE_LOCK));
     e.mem.set_u32(block.wrapping_add(PTD_LOCALE_INFO), locale);
     if locale == 0 {
         let global = e.mem.u32(GLOBAL_LOCALE_INFO);

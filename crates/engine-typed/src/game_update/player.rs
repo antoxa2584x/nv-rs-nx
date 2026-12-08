@@ -61,6 +61,7 @@
 //! game's settings parser and timers never make one).
 
 use super::{aim, controls, frame, image_space, player_steps, readers, FAMILY};
+use crate::magic::{self, magic_target};
 use crate::{ai, cell_refs, dispatch, draw_f, extra_data, forms, interface, multibound, pathing};
 use engine_core::ptr::Ptr;
 use engine_core::typed::leaf;
@@ -2584,12 +2585,12 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
                                     show_text(e, WAIT_MESSAGE_BUSY, icon);
                                 } else {
                                     let player = e.mem.u32(PLAYER_SINGLETON);
-                                    if e.call(
+                                    let target = Ptr::new(player.wrapping_add(MAGIC_TARGET_BASE));
+                                    if typed_call!(
+                                        magic::FAMILY,
                                         0x0082_2e00,
-                                        &args![player.wrapping_add(MAGIC_TARGET_BASE)],
-                                    )
-                                    .bool()
-                                    {
+                                        magic_target::loses_health(e, target)
+                                    ) {
                                         show_text(e, WAIT_MESSAGE_MAGIC, icon);
                                     } else {
                                         typed_call!(
@@ -3215,6 +3216,11 @@ fn update_in_frame(e: &mut Engine, this: u32, delta: f32, frame: u32) {
         e.call(0x0089_50f0, &args![animation_first_person, value]);
         let value = e.call(0x0050_8070, &args![animation_third_person]).f32();
         e.call(0x004c_0c90, &args![animation_first_person, value]);
+        // Seam (JohnnyGuitar's `HandlePreRenderEvent`, `WriteRelCall(0x943748, ..)` over the
+        // dialogue test): no words, no answer read. Asked only while JG's events are in.
+        if e.jg_events() {
+            e.site(0x0094_3748, &[]);
+        }
         if !(typed_call!(
             interface::FAMILY,
             0x0070_50d0,

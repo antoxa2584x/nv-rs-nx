@@ -14,6 +14,8 @@
 //! same byte for byte. The inserts still walk their chain as the exe does (a smaller cost: once per
 //! expired cell).
 
+use crate::lockfree;
+use crate::save::references_map;
 use engine_core::ptr::Ptr;
 use engine_core::typed::leaf;
 use engine_core::{args, typed_call, Engine};
@@ -38,7 +40,6 @@ const STORED_BUFFER_TYPE: u32 = 0x0085_3640;
 const INITIAL_DATA_KIND: u32 = 0x0084_e730;
 const UNLOADED_FORM_BUFFER_ADVANCED: u32 = 0x0086_6390;
 const UNLOADED_FORM_BUFFER_SIZE: u32 = 0x0086_63e0;
-const UNLOADED_FORM_BUFFER_CLEAR: u32 = 0x0066_65a0;
 const UNLOADED_FORM_BUFFER_INITIALIZE: u32 = 0x0086_65d0;
 const LOAD_INITIAL_DATA_STRUCT: u32 = 0x0084_e930;
 const INITIAL_DATA_TYPE_SIZE: u32 = 0x0084_e800;
@@ -59,8 +60,6 @@ const REFERENCE_WORLD_SPACE: u32 = 0x0057_5d70;
 const REFERENCE_MOVE_TO_LOCATION: u32 = 0x0056_1ef0;
 const CHANGES_MAP_REMOVE: u32 = 0x0084_5a20;
 const MAP_REMOVE_AT: u32 = 0x0040_5430;
-const REFERENCES_MAP_REMOVE: u32 = 0x0085_2a10;
-const REFERENCES_MAP_REMOVE_EXTERIOR: u32 = 0x0085_2cd0;
 const OPERATOR_DELETE: u32 = 0x0040_1030;
 /// The expiry queue (`NiTMap<__int64,int>`): base constructor, own vtable, insert, flush, destructor.
 const EXPIRY_QUEUE_BASE_CONSTRUCT: u32 = 0x0084_b750;
@@ -323,18 +322,33 @@ fn body(e: &mut Engine, this: u32, queue: u32, frame: u32) {
                     LOAD_INITIAL_DATA_STRUCT,
                     &args![advanced, kind, second_init],
                 );
+                // The exe reaches the next two removals through small wrappers: `0084b470` (calls `00405430`)
+                // and `0084b490` (adds 0x10, calls `00852a10`). As in the translation, they are skipped.
                 e.call(MAP_REMOVE_AT, &args![references_map, key]);
                 let cell_id = e.mem.u32(second_init);
                 let cell = e.call(LOOKUP_FORM, &args![cell_id]).u32();
                 if cell != 0 && e.call(FORM_GET_TYPE, &args![cell]).u32() == 0x41 {
-                    e.call(
-                        REFERENCES_MAP_REMOVE_EXTERIOR,
-                        &args![references_map, cell_id, key, second_init + 0x14],
+                    typed_call!(
+                        crate::save::FAMILY,
+                        0x0085_2cd0,
+                        references_map::remove_reference_from_world_cell_array_map(
+                            e,
+                            Ptr::new(references_map),
+                            cell_id,
+                            key,
+                            Ptr::new(second_init + 0x14)
+                        )
                     );
                 } else {
-                    e.call(
-                        REFERENCES_MAP_REMOVE,
-                        &args![references_map + 0x10, cell_id, key],
+                    typed_call!(
+                        crate::save::FAMILY,
+                        0x0085_2a10,
+                        references_map::remove_reference_from_cell_array_map(
+                            e,
+                            Ptr::new(references_map + 0x10),
+                            cell_id,
+                            key
+                        )
                     );
                 }
             }
@@ -373,7 +387,11 @@ fn body(e: &mut Engine, this: u32, queue: u32, frame: u32) {
                         .wrapping_sub(header_size)
                         .wrapping_sub(length_size)
                         .wrapping_sub(value_size);
-                    e.call(UNLOADED_FORM_BUFFER_CLEAR, &args![entry + 4]);
+                    typed_call!(
+                        lockfree::FAMILY,
+                        0x0066_65a0,
+                        lockfree::node::clear_marked_pointer(e, Ptr::new(entry + 4))
+                    );
                     e.call(
                         UNLOADED_FORM_BUFFER_INITIALIZE,
                         &args![entry + 4, data, remaining, form_type, flag],
