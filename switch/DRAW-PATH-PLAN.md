@@ -70,6 +70,21 @@ froze the game for several seconds: each of its records was built at once, at ab
 (frames of 585, 708 and 760 ms). Stage 2 onwards has to make builds cheap too, or spread them over
 frames, before the records can be on in play.
 
+## Why no single part is worth shaving
+
+Two candidates were read through after stage 1 and dropped. The world-view split would keep only
+the camera-free world matrix, which is 12 products; the rest of its 1.97 us is the key, the multiply
+by the view, the model directions and the upload. A device call through the writer (0.35 us on the
+console, about 12 a draw) is, with native drawing, a readiness check, a look-up of the open section
+and a copy into the recorder: a few dozen simple instructions, about 600 cycles on the console.
+
+Every part of the set-up is about 7 times slower on the console than on the PC, whatever it does.
+The likeliest reading (not proven on the console): a draw's set-up runs through hundreds of small
+functions spread over a 123 MB program, which the Cortex-A57's small instruction cache and simple
+branch prediction pay for at every step, where a desktop's caches hide it; LTO and A57 tuning did not
+change it. So the gain has to come from running far less code a draw (stages 2-5), not from making
+any one part faster.
+
 ## Stages (each one pull request, each with a console measurement)
 
 1. **Measure a replay on the console as it is.** `NV_DRAW_ITEMS=1` with native drawing,
