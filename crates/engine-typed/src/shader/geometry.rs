@@ -1058,6 +1058,8 @@ fn lights_now(
     pass_type: u32,
     flag: u32,
 ) {
+    // `NV_SETUP_TIME`'s finer parts (a measuring aid; nothing done with it off).
+    use super::batch::setup_time as st;
     let property = property.addr();
     let rendering = rendering.addr();
     let light_float = e.global::<u32>(property + 0x6c); // own: main's object read in place (value packet B, piece 4)
@@ -1106,11 +1108,13 @@ fn lights_now(
                 let i = u32::from(index);
                 let lights = packet::rendering_pass_lights(e, rendering);
                 let light = packet::pass_light_at(e, lights, i);
+                let fine = st::start();
                 typed_call!(
                     FAMILY,
                     0x00b7_0820,
                     lighting::light_setup(e, i, Ptr::new(light), f32::from_bits(light_float))
                 );
+                st::stop(st::F_LIGHT_SETUP, fine);
                 let row = LIGHT_VECTORS + 0x10 * i;
                 let position = LIGHT_POSITIONS + 0x10 * i;
                 let direction = LIGHT_DIRECTIONS + 0x10 * i;
@@ -1135,7 +1139,9 @@ fn lights_now(
                             let value = offset + float_at(e, vector + 4 * word);
                             capture::set_own_at::<f32>(e, vector + 4 * word, value);
                         }
+                        let fine = st::start();
                         crate::draw::thunks::call_vec3_transform_coord(e, out, vector, by_value);
+                        st::stop(st::F_LIGHT_MATHS, fine);
                         let mut fourth = copy_float(e, direction);
                         if flag == 0 {
                             let scale_object = scale_object.addr();
@@ -1163,8 +1169,10 @@ fn lights_now(
                             let value = float_at(e, direction + 4 * word);
                             capture::set_own_at::<f32>(e, vector + 4 * word, -value);
                         }
+                        let fine = st::start();
                         crate::draw::thunks::call_vec3_transform_normal(e, out, vector, by_value);
                         crate::draw::thunks::call_vec3_normalize(e, vector, out);
+                        st::stop(st::F_LIGHT_MATHS, fine);
                         for word in 0..3u32 {
                             let value = copy_float(e, vector + 4 * word);
                             capture::set_own_at::<u32>(e, row + 4 * word, value);
@@ -1538,13 +1546,19 @@ fn geometry_constants_with(e: &mut Engine, this: Ptr, block: Ptr, transform: u32
     part(st::C_OTHER);
     e.with_stack(0x40, |e, matrix| {
         let matrix_addr = matrix.addr();
+        let fine = st::start();
+        st::stop(st::F_TIMER, fine);
+        let fine = st::start();
         let words = model_inverse(e, transform, skin, matrix_addr);
+        st::stop(st::F_INVERSE, fine);
         if skin == 0 {
+            let fine = st::start();
             typed_call!(
                 FAMILY,
                 0x00b7_c750,
                 accumulator::set_world_view_constants(e, base, geometry, transform)
             );
+            st::stop(st::F_WORLD_VIEW, fine);
         }
         part(st::C_MATRIX);
         if pass_type == 0x250 || pass_type == 0x251 {

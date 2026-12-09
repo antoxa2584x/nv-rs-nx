@@ -664,9 +664,18 @@ pub(crate) mod setup_time {
     pub(crate) const C_ENTRIES: usize = 13;
     pub(crate) const C_MAPS: usize = 14;
     pub(crate) const C_OTHER: usize = 15;
-    const COUNT: usize = 16;
+    /// Finer parts inside the ones above (a fourth line): the lights' per-light set-up and vector maths, the model
+    /// matrix's inverse and the world-view upload, and an empty start and stop (the timer's own cost, once a draw).
+    pub(crate) const F_LIGHT_SETUP: usize = 16;
+    pub(crate) const F_LIGHT_MATHS: usize = 17;
+    pub(crate) const F_INVERSE: usize = 18;
+    pub(crate) const F_WORLD_VIEW: usize = 19;
+    pub(crate) const F_TIMER: usize = 20;
+    const COUNT: usize = 21;
     /// The first of the constant set-up's parts: they go on a line of their own.
     const FIRST_PART: usize = C_MATRIX;
+    /// The first of the finer parts ([`F_LIGHT_SETUP`]): a line of their own too.
+    const FIRST_FINE: usize = F_LIGHT_SETUP;
     const PHASES: [&str; COUNT] = [
         "geometry group",
         "own set-up (fc, fd, 102, ca, d1)",
@@ -684,6 +693,11 @@ pub(crate) mod setup_time {
         "vertex and pixel entries, toggles, clip planes",
         "constant maps (00e826d0)",
         "the rest (z write, special and shadow passes, the other property)",
+        "lights: each light's set-up (00b70820)",
+        "lights: vector maths (D3DX)",
+        "model matrix's inverse (00c4c2d0, or the set-up cache)",
+        "world-view upload (00b7c750)",
+        "an empty start and stop (the timer)",
     ];
 
     // The clock (never 0, which [`stop`] reads as off).
@@ -766,7 +780,8 @@ pub(crate) mod setup_time {
             eprintln!("{}", line.trim_end_matches(';'));
         };
         line("by phase", 0..FIRST_PART);
-        line("the constants by part", FIRST_PART..COUNT);
+        line("the constants by part", FIRST_PART..FIRST_FINE);
+        line("finer parts", FIRST_FINE..COUNT);
         // The device calls of this thread through the typed writer, in and out of the standard draws.
         let (calls, t) = engine_core::device_time::take();
         let secs = t as f64 / engine_core::device_time::ticks_per_second();
